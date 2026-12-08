@@ -323,6 +323,11 @@ points. **Test traps:** push cases must satisfy `parkedAndSettled` (pin the list
   (`claudeSingleQuestionFrom`) so it is answered by key; parallel AskUserQuestion calls QUEUE and the next
   form is drawn within ~100ms (herdr may still report `working` there). Preview has an unnumbered Chat row
   and needs Enter — it stays on the text route.
+  v2.1.339 redrew the tab header as `Ask  Color ✔   Shape   Submit` (no arrows or boxes; focus is reverse
+  video only) with a `←/→ to switch` footer on EVERY tab; a one-question form has no tab row (`Ask · Color`,
+  no Chat row). Both layouts go through `parseMCQTabHeader` — never test a header glyph directly (a `☐`
+  check made every real-Claude MCQ case SKIP). The one-question MULTI-select form (unnumbered `Submit`
+  row) has no deliverer and stays unclassifiable.
 - Before herdr 0.8.2 `send-keys shift+tab` sends TAB; hap sends CSI Z (`domain.ShiftTab`) until
   `min_herdr_version` ≥ 0.8.2. Shift+Tab inside a claude modal approves the plan — require
   `domain.ClaudeComposerReady`.

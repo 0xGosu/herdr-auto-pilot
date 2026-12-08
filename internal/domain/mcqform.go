@@ -8,25 +8,43 @@ import (
 )
 
 // Claude's AskUserQuestion / plan-mode multi-tab MCQ form renders a tab
-// header row between arrows, one checkbox per question plus a final Submit
-// entry, e.g.:
+// header row naming one tab per question plus a final Submit entry. Two
+// layouts are live in the field:
 //
-//	←  ☐ New name  ☐ Rename depth  ☐ Config compat  ☐ Conciseness  ✔ Submit  →
+//	←  ☐ New name  ☐ Rename depth  ☒ Config compat  ✔ Submit  →   (to v2.1.33x)
+//	Ask  New name   Rename depth   Config compat ✔   Submit       (v2.1.339)
 //
-// and — when the form has two or more question tabs — a footer that names tab
-// navigation ("Tab/Arrow keys to navigate" on older builds, "Tab to switch
-// questions" since Claude Code v2.1.207). A ONE-question form has nothing to
-// switch to and renders the plain selection footer instead. The pane shows ONE
-// question at a time; the header is the only signal that more tabs exist.
+// The legacy layout sits between arrows and marks each question ☐
+// (unanswered) or ☒ (answered). Since Claude Code v2.1.339 (verified live
+// 2026-12-08) the row opens with a bold "Ask" label, drops the
+// arrows and the boxes, separates tabs by runs of spaces, marks an answered
+// tab with a trailing " ✔", and shows the focused tab only in reverse video
+// — which a plain-text read loses. Submit carries no mark there.
+//
+// Alongside the header the pane carries a footer that names tab navigation:
+// "Tab/Arrow keys to navigate" on older builds, "Tab to switch questions"
+// since v2.1.207, "←/→ to switch" since v2.1.339 — the last one on EVERY tab,
+// Submit and multi-select tabs included. A legacy ONE-question form has
+// nothing to switch to and renders the plain selection footer instead; on
+// v2.1.339 a one-question form has no tab row at all ("Ask · Scope"). The pane
+// shows ONE question at a time; the header is the only signal that more tabs
+// exist.
 var (
-	// The tab header marks each question ☐ (unanswered) or ☒ (answered) plus a
-	// final ✔ Submit. ☒ must be counted too — an operator (or the daemon) may
-	// answer a tab before the form is (re)captured, and missing ☒ undercounts
-	// the tabs (verified live: a partially-answered 3-tab form read as 2).
-	mcqTabHeaderRE = regexp.MustCompile(`(?m)^\s*←.*[☐☒✔].*→\s*$`)
+	// The legacy header counts ☐ (unanswered), ☒ (answered) and the ✔ Submit.
+	// ☒ must be counted too — an operator (or the daemon) may answer a tab
+	// before the form is (re)captured, and missing ☒ undercounts the tabs
+	// (verified live: a partially-answered 3-tab form read as 2). The second
+	// alternative is the v2.1.339 row; parseMCQTabHeader validates its tokens.
+	mcqTabHeaderRE = regexp.MustCompile(`(?m)^\s*←.*[☐☒✔].*→\s*$|^[ \t]*Ask[ \t]{2,}\S.*?[ \t]{2,}Submit[ \t]*$`)
 	mcqTabEntryRE  = regexp.MustCompile(`[☐☒✔]`)
-	mcqTabFooterRE = regexp.MustCompile(`(?i)(tab/arrow keys to navigate|tab to switch questions)`)
-	mcqFooterRE    = regexp.MustCompile(`(?im)^.*enter to select.*$`)
+	// mcqAskTabSepRE splits a v2.1.339 header into its tabs: two or more
+	// spaces, where a label's own words are one space apart.
+	mcqAskTabSepRE = regexp.MustCompile(`[ \t]{2,}`)
+	mcqTabFooterRE = regexp.MustCompile(`(?i)(tab/arrow keys to navigate|tab to switch questions|←/→ to switch)`)
+	// mcqFooterRE ends a tab's form region. A v2.1.339 MULTI-SELECT tab's
+	// footer reads "… ←/→ to switch · Space to toggle · Esc to cancel" with no
+	// "Enter to select", so the tab-switch hint ends the region too.
+	mcqFooterRE = regexp.MustCompile(`(?im)^.*(?:enter to select|←/→ to switch).*$`)
 	// digitTokenRE matches one per-tab answer token: a single menu digit, or —
 	// for a multi-select tab that toggles several options — a comma-separated
 	// set of digits ("1,3"). There is still exactly ONE token per tab, so the
@@ -38,6 +56,83 @@ var (
 	// option the caret happened to rest on.
 	mcqTabCaretRE = regexp.MustCompile(`(?m)^[ \t]*❯[ \t]*(\d+)[.)][ \t]+`)
 )
+
+// mcqAskAnsweredMark is the v2.1.339 header's answered-tab suffix.
+const mcqAskAnsweredMark = " ✔"
+
+// mcqTabHeader is a tab header row reduced to its counts, whichever layout
+// drew it.
+type mcqTabHeader struct {
+	// tabs counts every tab, Submit included.
+	tabs int
+	// unanswered counts the question tabs still owing an answer (legacy ☐).
+	unanswered int
+	// answered counts the question tabs already answered (legacy ☒).
+	answered int
+	// ask is true for the v2.1.339 layout.
+	ask bool
+}
+
+// parseMCQTabHeader reads one line mcqTabHeaderRE matched. The v2.1.339 row
+// is validated token by token — the regex only anchors "Ask … Submit" — so a
+// narrated line that merely starts with "Ask" and ends with "Submit" but has
+// no question tab is refused.
+func parseMCQTabHeader(line string) (mcqTabHeader, bool) {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "←") {
+		return mcqTabHeader{
+			tabs:       len(mcqTabEntryRE.FindAllString(line, -1)),
+			unanswered: strings.Count(line, "☐"),
+			answered:   strings.Count(line, "☒"),
+		}, true
+	}
+	rest, ok := strings.CutPrefix(line, "Ask")
+	if !ok {
+		return mcqTabHeader{}, false
+	}
+	tokens := mcqAskTabSepRE.Split(strings.TrimSpace(rest), -1)
+	if len(tokens) < 2 || tokens[len(tokens)-1] != "Submit" {
+		return mcqTabHeader{}, false
+	}
+	h := mcqTabHeader{tabs: len(tokens), ask: true}
+	for _, tok := range tokens[:len(tokens)-1] {
+		label, answered := strings.CutSuffix(tok, mcqAskAnsweredMark)
+		if strings.TrimSpace(label) == "" {
+			return mcqTabHeader{}, false
+		}
+		if answered {
+			h.answered++
+		} else {
+			h.unanswered++
+		}
+	}
+	return h, true
+}
+
+// clearAnsweredMarks rewrites one header row to its unanswered rendering.
+func (h mcqTabHeader) clearAnsweredMarks(line string) string {
+	if h.ask {
+		return mcqAskAnsweredRE.ReplaceAllString(line, "$1")
+	}
+	return strings.ReplaceAll(line, "☒", "☐")
+}
+
+// mcqAskAnsweredRE matches a v2.1.339 tab's answered mark together with the
+// separator after it, so dropping it restores the unanswered spacing exactly
+// ("Color ✔   Shape" -> "Color   Shape", as Claude draws it unanswered).
+var mcqAskAnsweredRE = regexp.MustCompile(` ✔([ \t]{2,})`)
+
+// liveMCQTabHeader returns the LAST header match in pane — the live render —
+// with its byte span, parsed.
+func liveMCQTabHeader(pane string) (mcqTabHeader, [2]int, bool) {
+	locs := mcqTabHeaderRE.FindAllStringIndex(pane, -1)
+	for i := len(locs) - 1; i >= 0; i-- {
+		if h, ok := parseMCQTabHeader(pane[locs[i][0]:locs[i][1]]); ok {
+			return h, [2]int{locs[i][0], locs[i][1]}, true
+		}
+	}
+	return mcqTabHeader{}, [2]int{}, false
+}
 
 // mcqSubmitScreenRE matches the final Submit tab's confirmation body. That
 // tab keeps the `←…✔ Submit…→` header but DROPS the tab-navigation footer
@@ -74,11 +169,22 @@ var mcqSingleFooterRE = regexp.MustCompile(`(?im)^.*enter to select.*(·|\bnavig
 // regresses. Callers deciding whether to send keystrokes must use
 // MultiTabForm; a bare header can be scrollback.
 func MCQTabHeaderLine(pane string) (string, bool) {
-	headers := mcqTabHeaderRE.FindAllString(pane, -1)
-	if len(headers) == 0 {
+	_, loc, ok := liveMCQTabHeader(pane)
+	if !ok {
 		return "", false
 	}
-	return headers[len(headers)-1], true
+	return pane[loc[0]:loc[1]], true
+}
+
+// MCQTabHeaderUnanswered reports how many question tabs the LIVE tab header
+// marks as still owing an answer (legacy ☐; a v2.1.339 label without its
+// " ✔"), reading the header ALONE like MCQTabHeaderLine. It lets the
+// integration suite ask "is a form standing" without hard-coding one layout's
+// glyphs — a ☐ test silently skipped every real-Claude case once v2.1.339
+// stopped drawing the box.
+func MCQTabHeaderUnanswered(pane string) (int, bool) {
+	header, _, ok := liveMCQTabHeader(pane)
+	return header.unanswered, ok
 }
 
 // ClaudeMCQForm reports whether pane content shows any of Claude Code's
@@ -163,25 +269,22 @@ func ParseMCQForm(agentType, pane string) (MCQFormState, bool) {
 // reverifyMultiSelect, mcqdeliver and the frontend confirm path all re-read
 // too). Over-claiming here therefore costs an escalation, never a keystroke.
 func MultiTabForm(pane string) (tabs int, ok bool) {
-	headers := mcqTabHeaderRE.FindAllStringIndex(pane, -1)
-	if len(headers) == 0 {
+	header, last, ok := liveMCQTabHeader(pane)
+	if !ok {
 		return 0, false
 	}
-	last := headers[len(headers)-1]
 	live := pane[last[0]:]
-	header := pane[last[0]:last[1]]
 	switch {
 	case mcqTabFooterRE.MatchString(live), mcqSubmitScreenRE.MatchString(live):
 	case mcqSingleFooterRE.MatchString(live) &&
-		(strings.Contains(header, "☐") || MultiSelectTab(ExtractMCQForm(pane))):
+		(header.unanswered > 0 || MultiSelectTab(ExtractMCQForm(pane))):
 	default:
 		return 0, false
 	}
-	n := len(mcqTabEntryRE.FindAllString(header, -1))
-	if n < 2 {
+	if header.tabs < 2 {
 		return 0, false
 	}
-	return n, true
+	return header.tabs, true
 }
 
 // ClaudeTabForm parses the LIVE multi-tab render into the state a delivery
@@ -209,16 +312,15 @@ func ClaudeTabForm(pane string) (MCQFormState, bool) {
 	if !ok {
 		return MCQFormState{}, false
 	}
-	headers := mcqTabHeaderRE.FindAllStringIndex(pane, -1)
-	last := headers[len(headers)-1]
-	// An answered tab renders ☒ and the Submit entry renders ✔, so ☐ alone
-	// counts the tabs that still owe an answer — the Claude analogue of
-	// Codex's "(N unanswered)" counter, and the signal that tells delivery
-	// whether a keystroke actually committed.
+	header, last, _ := liveMCQTabHeader(pane)
+	// The question tabs not yet marked answered (legacy ☐, a v2.1.339 label
+	// without its " ✔") are the Claude analogue of Codex's "(N unanswered)"
+	// counter, and the signal that tells delivery whether a keystroke
+	// actually committed.
 	state := MCQFormState{
 		Kind:        MCQClaudeTabs,
 		AnswerCount: total,
-		Unanswered:  strings.Count(pane[last[0]:last[1]], "☐"),
+		Unanswered:  header.unanswered,
 	}
 	// Scope the caret search to the live form: from the last header down to
 	// its footer, so a stale render (or the composer) can not supply it.
@@ -299,11 +401,11 @@ func ParseTabSelections(s string) ([][]string, bool) {
 // frames does not repeat it N times. A frame without the header is returned
 // unchanged.
 func ExtractMCQForm(frame string) string {
-	locs := mcqTabHeaderRE.FindAllStringIndex(frame, -1)
-	if len(locs) == 0 {
+	_, loc, ok := liveMCQTabHeader(frame)
+	if !ok {
 		return frame
 	}
-	region := frame[locs[len(locs)-1][0]:]
+	region := frame[loc[0]:]
 	if end := mcqFooterRE.FindStringIndex(region); end != nil {
 		region = region[:end[0]]
 	}
@@ -453,7 +555,7 @@ func LooksLikeAggregatedMCQ(content string) bool {
 }
 
 // MCQFormFullyUnanswered reports whether a live multi-tab render still owes an
-// answer on EVERY question tab — no ☒ in its header.
+// answer on EVERY question tab — no ☒ (v2.1.339: no " ✔") in its header.
 //
 // Answering a single-select tab flips its ☐ to ☒ and advances, and ticking a
 // checkbox does the same while the form still stands (verified live
@@ -465,8 +567,8 @@ func LooksLikeAggregatedMCQ(content string) bool {
 // the operator's picks. This mirrors the checkbox doctrine: a widened baseline
 // needs evidence, and absent evidence the form must be clean.
 func MCQFormFullyUnanswered(pane string) bool {
-	header, ok := MCQTabHeaderLine(pane)
-	return ok && !strings.Contains(header, "☒")
+	header, _, ok := liveMCQTabHeader(pane)
+	return ok && header.answered == 0
 }
 
 // NormalizeMCQFrame folds the state a STANDING form legitimately changes while

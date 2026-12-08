@@ -1,0 +1,56 @@
+❯ Use the AskUserQuestion tool right now with exactly 2 questions (no previews): Q1 header 'Color' question 'Pick a color?' options Red, Blue. Q2 header 'Shape'
+  question 'Pick a shape?' options Circle, Square. Do nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Color   Shape   Submit
+
+  Pick a shape?
+  ❯ 1. Circle
+       Circle
+    2. Square
+       Square
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel

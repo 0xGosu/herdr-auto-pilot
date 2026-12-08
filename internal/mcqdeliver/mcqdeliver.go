@@ -134,7 +134,7 @@ func (c Config) answerTab(ctx context.Context, i, n int, group []string, multi b
 
 	// The unanswered count holding still is ambiguous: either the digit merely
 	// moved the caret (preview rendering — commit it below), or it re-answered
-	// a tab that was ALREADY ☒ and auto-advanced, leaving us on a DIFFERENT
+	// a tab that was ALREADY answered (☒ / " ✔") and auto-advanced, leaving us on a DIFFERENT
 	// tab. Enter would then commit this tab's digit against the next tab's
 	// question, and the count would drop by one so it would even look like it
 	// worked. The question line is the only per-tab identity the render

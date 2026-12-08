@@ -183,32 +183,27 @@ func (f *fakeHerdr) setPaneScript(contents ...string) {
 	f.paneScript = append([]string(nil), contents...)
 }
 
-// renderFrame serves the focused multi-tab frame with the tab header's ☐ marks
-// updated to ☒ for tabs a digit has already answered — what a real form shows
-// and what delivery reads back to verify a keystroke landed. Once submitted,
-// the form is gone and the pane shows ordinary agent output.
+// renderFrame serves the focused multi-tab frame with the tab header marking
+// the tabs a digit has already answered (legacy ☐ -> ☒; since Claude Code
+// v2.1.339 a trailing " ✔" on the label) — what a real form shows and what
+// delivery reads back to verify a keystroke landed. Once submitted, the form
+// is gone and the pane shows ordinary agent output.
 func (f *fakeHerdr) renderFrame() string {
 	if f.mcqSubmitted {
 		return "⏺ Answers received. Working on it now.\n\n❯ \n"
 	}
-	// One pass over the ORIGINAL ☐ positions: replacing them one at a time
-	// would renumber the ones still to come.
-	var b strings.Builder
-	rest := f.frames[f.frameIdx]
-	for tab := 0; ; tab++ {
-		i := strings.Index(rest, "☐")
-		if i < 0 {
-			b.WriteString(rest)
-			return b.String()
-		}
-		b.WriteString(rest[:i])
-		if tab < len(f.mcqAnswered) && f.mcqAnswered[tab] {
-			b.WriteString("☒")
-		} else {
-			b.WriteString("☐")
-		}
-		rest = rest[i+len("☐"):]
+	frame := f.frames[f.frameIdx]
+	header, ok := domain.MCQTabHeaderLine(frame)
+	if !ok {
+		return frame
 	}
+	updated := header
+	for tab, answered := range f.mcqAnswered {
+		if answered {
+			updated = setFakeTabMark(updated, tab, true)
+		}
+	}
+	return strings.Replace(frame, header, updated, 1)
 }
 
 func (f *fakeHerdr) SendKey(ctx context.Context, paneID, key string) error {
@@ -306,20 +301,40 @@ func markFakeTabAnswered(frame string, tab int, answered bool) string {
 	if !ok {
 		return frame
 	}
-	want := "☐"
-	if answered {
-		want = "☒"
-	}
-	seen := 0
-	updated := questionMarkRE.ReplaceAllStringFunc(header, func(m string) string {
-		defer func() { seen++ }()
-		if seen == tab {
-			return want
-		}
-		return m
-	})
-	return strings.Replace(frame, header, updated, 1)
+	return strings.Replace(frame, header, setFakeTabMark(header, tab, answered), 1)
 }
+
+// setFakeTabMark sets question tab tab's answered mark in one header row, in
+// whichever layout the row is drawn.
+func setFakeTabMark(header string, tab int, answered bool) string {
+	if questionMarkRE.MatchString(header) {
+		want := "☐"
+		if answered {
+			want = "☒"
+		}
+		seen := 0
+		return questionMarkRE.ReplaceAllStringFunc(header, func(m string) string {
+			defer func() { seen++ }()
+			if seen == tab {
+				return want
+			}
+			return m
+		})
+	}
+	// v2.1.339: "Ask  Q one ✔   Q two   Submit".
+	trimmed := strings.TrimLeft(header, " \t\n")
+	indent := header[:len(header)-len(trimmed)]
+	tokens := askTabSepRE.Split(strings.TrimSpace(trimmed), -1)
+	if i := tab + 1; i >= 1 && i < len(tokens)-1 {
+		tokens[i] = strings.TrimSuffix(tokens[i], " ✔")
+		if answered {
+			tokens[i] += " ✔"
+		}
+	}
+	return indent + "Ask  " + strings.Join(tokens[1:], "   ")
+}
+
+var askTabSepRE = regexp.MustCompile(`[ \t]{2,}`)
 
 var questionMarkRE = regexp.MustCompile(`[☐☒]`)
 

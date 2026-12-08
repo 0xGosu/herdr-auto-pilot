@@ -1,0 +1,37 @@
+❯ Now use AskUserQuestion with exactly 1 question: header 'Color' question 'Pick a color?' options Red, Blue. Do nothing else.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Pick a color?
+  ❯ 1. Red
+       Red
+    2. Blue
+       Blue
+    3. Type something else
+
+  ↑/↓ to navigate · Enter to select · Esc to cancel

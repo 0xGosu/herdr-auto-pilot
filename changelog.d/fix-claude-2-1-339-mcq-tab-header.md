@@ -1,0 +1,1 @@
+- Fixed Claude Code 2.1.339 multi-question forms being read as single-question choices: hap now reads the new `Ask  … Submit` tab row, so these forms are swept and answered tab by tab again instead of escalating with a one-tab suggestion
