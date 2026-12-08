@@ -1,0 +1,20 @@
+❯ Now use AskUserQuestion with exactly 1 question: header 'Langs' question 'Which languages?' multiSelect true, options Go, Rust, Python. Do nothing else.
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Langs
+
+  Which languages?
+  ❯ 1. [ ] Go
+           Go
+    2. [ ] Rust
+           Rust
+    3. [ ] Python
+           Python
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · Space to toggle · Esc to cancel

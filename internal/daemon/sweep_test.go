@@ -286,6 +286,52 @@ func TestMultiTabSweepAcceptsV2330SubmitTab(t *testing.T) {
 	}
 }
 
+// mcqFramesV2339 is the same three-tab form as Claude Code v2.1.339 draws it
+// (live capture 2026-12-08, escalation #23): the header lost its arrows and
+// boxes, every tab — Submit included — carries the "←/→ to switch" footer, and
+// the Submit body lists "<header>:  <answer>" pairs.
+const mcqHeaderV2339 = "  Ask  Backend   Migrations   Submit"
+const mcqFooterV2339 = "  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel"
+
+var mcqFramesV2339 = []string{
+	"scrollback narration up here\n──────\n" + mcqHeaderV2339 + "\n\n  Which storage backend should we use?\n" +
+		"  ❯ 1. sqlite (Recommended)\n       single file, zero ops\n    2. postgres\n       needs a server\n    3. Type something else\n\n" + mcqFooterV2339 + "\n",
+	"scrollback narration up here\n──────\n" + mcqHeaderV2339 + "\n\n  How should migrations run?\n" +
+		"  ❯ 1. auto on boot\n    2. manual command\n    3. Type something else\n\n" + mcqFooterV2339 + "\n",
+	"scrollback narration up here\n──────\n" + mcqHeaderV2339 + "\n\n  Backend:  Not answered\n  Migrations:  Not answered\n\n" +
+		"  ❯ 1. Submit answers\n    2. Cancel\n\n" + mcqFooterV2339 + "\n",
+}
+
+// Regression for escalation #23: on v2.1.339 the form must still be swept as a
+// three-tab form and answered with the learned series. Before the fix every
+// tab read as a one-answer choice — no sweep, and a learned digit would have
+// answered tab 1 alone and left the agent blocked.
+func TestMultiTabSweepAcceptsV2339Layout(t *testing.T) {
+	h := newHarness(t, "")
+	h.herdr.setFrames(mcqFramesV2339)
+	sig := h.seedSeriesRuleFrom(t, mcqFramesV2339, "1 2 1")
+
+	h.push("agent-mcq", "blocked")
+
+	ctx := context.Background()
+	waitFor(t, 10*time.Second, func() bool {
+		decs, _ := h.raw.DecisionsForSignature(ctx, sig, 10)
+		return len(decs) == 9
+	})
+	audits, _ := h.raw.AuditLog(ctx, 10)
+	if audits[0].Status != "auto" || audits[0].Signature != sig {
+		t.Errorf("series audit mismatch (sweep degraded?): %+v", audits[0])
+	}
+	reset := strings.TrimSpace(strings.Repeat("left ", 10))
+	want := "right right " + reset + " " + reset + " 1 2 1"
+	if joined := strings.Join(h.herdr.keysSent(), " "); joined != want {
+		t.Errorf("keystroke protocol mismatch:\n got %s\nwant %s", joined, want)
+	}
+	if len(h.herdr.sentInputs()) != 0 {
+		t.Errorf("series must go out as keystrokes, text sent: %v", h.herdr.sentInputs())
+	}
+}
+
 // A form with a MULTI-SELECT tab (tab 2) delivers the toggle digits for that
 // tab followed by an explicit advance keystroke — a multi-select tab does not
 // auto-advance — while the single-select tabs still advance on their one digit.

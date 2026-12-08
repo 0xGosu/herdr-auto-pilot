@@ -654,16 +654,18 @@ func TestRealClaudeConsult(t *testing.T) {
 }
 
 // formStanding reports whether an AskUserQuestion form is on screen and still
-// owes an answer: a tab header whose live row carries an unanswered ☐. It reads
-// the header through the PRODUCTION matcher (domain.MCQTabHeaderLine) so a
-// header-syntax drift can not silently disagree with the parser; the only thing
-// it deliberately bypasses is MultiTabForm's live-form corroboration, which is
+// owes an answer: a tab header whose live row marks a question unanswered. It
+// reads the header through the PRODUCTION parser
+// (domain.MCQTabHeaderUnanswered) so a header-syntax drift can not silently
+// disagree with it — testing for a literal ☐ here made every case below SKIP
+// once Claude Code v2.1.339 stopped drawing the box. The only thing it
+// deliberately bypasses is MultiTabForm's live-form corroboration, which is
 // the regression surface the test below must be able to fail on rather than
-// skip past. Answered/submitted forms mark every question ☒, so a header left
-// rendered in the transcript does not read as standing.
+// skip past. Answered/submitted forms mark every question answered, so a
+// header left rendered in the transcript does not read as standing.
 func formStanding(content string) bool {
-	line, ok := domain.MCQTabHeaderLine(content)
-	return ok && strings.Contains(line, "☐")
+	n, ok := domain.MCQTabHeaderUnanswered(content)
+	return ok && n > 0
 }
 
 // TestRealClaudeOneQuestionMultiSelectMCQDelivery drives a REAL Claude
@@ -781,6 +783,98 @@ func TestRealClaudeOneQuestionMultiSelectMCQDelivery(t *testing.T) {
 	}
 	t.Fatalf("the form was submitted but the chosen option never appears in the answer; "+
 		"the digit did not toggle it.\npane:\n%s", last)
+}
+
+// TestRealClaudeMultiTabMCQDelivery drives a REAL Claude AskUserQuestion form
+// with two plain single-select questions and asserts the plugin detects it as a
+// multi-tab form and answers every tab through mcqdeliver.ClaudeTabs.
+//
+// This is the most common shape, and the one that shipped broken on Claude
+// Code v2.1.339 (escalation #23): the tab header lost its arrows and boxes
+// ("Ask  Shape   Speed   Submit"), so every tab read as a one-answer choice,
+// no sweep ran, and a learned digit would have answered one tab and left the
+// agent blocked. The other real-Claude MCQ cases did not catch it: they needed
+// a layout (previews, a one-question tab row) v2.1.339 no longer draws, and
+// skipped.
+//
+// The form is recognised WITHOUT the parser under test (its question and its
+// Submit tab on screen), so a detection regression fails here rather than
+// skipping. Skips (never fails) when it cannot elicit the form.
+func TestRealClaudeMultiTabMCQDelivery(t *testing.T) {
+	if os.Getenv("HAP_ITEST_CLAUDE") != "1" {
+		t.Skip("set HAP_ITEST_CLAUDE=1 to run the real Claude multi-tab MCQ test")
+	}
+	requireHerdr(t)
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skipf("claude CLI not found: %v", err)
+	}
+
+	cli := herdr.NewCLI()
+	pane := startClaudeAgent(t, cli, t.TempDir())
+	quietOperatorDaemon(t, pane)
+	ctx := t.Context()
+
+	prompt := "Use the AskUserQuestion tool right now and nothing else. Ask exactly two " +
+		"single-select questions with no previews: (1) header 'Shape', question 'Which shape?', " +
+		"options Circle and Square; (2) header 'Speed', question 'Which speed?', options Fast and Slow."
+	if err := cli.Send(ctx, pane, prompt); err != nil {
+		t.Fatalf("send prompt to claude: %v", err)
+	}
+	tryHerdr("pane", "send-keys", pane, "enter")
+
+	var form string
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		content, err := cli.ReadPaneVisible(ctx, pane, 60)
+		if err == nil && strings.Contains(content, "Which shape?") &&
+			!strings.Contains(content, "Which shape? →") &&
+			strings.Contains(content, "Submit") && strings.Contains(content, "Esc to cancel") {
+			form = content
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if form == "" {
+		last, _ := cli.ReadPaneVisible(ctx, pane, 40)
+		t.Skipf("claude did not draw the two-question form; nothing to assert.\npane:\n%s", last)
+	}
+
+	tabs, ok := domain.MultiTabForm(form)
+	if !ok || tabs != 3 {
+		t.Fatalf("a two-question form is standing but MultiTabForm = (%d,%v), want (3,true); "+
+			"it would be answered as a plain menu.\npane:\n%s", tabs, ok, form)
+	}
+	state, ok := domain.ClaudeTabForm(form)
+	if !ok || state.Unanswered != 2 || state.Question != "Which shape?" {
+		t.Fatalf("ClaudeTabForm = %+v (ok=%v), want two unanswered tabs on %q.\npane:\n%s",
+			state, ok, "Which shape?", form)
+	}
+
+	// "1 2 1": Circle, Slow, Submit — what the daemon delivers for that series.
+	err := mcqdeliver.ClaudeTabs(ctx, mcqdeliver.Config{
+		Keys: cli, Read: cli.ReadPaneVisible, PaneID: pane,
+		ReadLines: 60, KeyDelay: 250 * time.Millisecond,
+	}, [][]string{{"1"}, {"2"}, {"1"}}, []bool{false, false, false})
+	if err != nil {
+		last, _ := cli.ReadPaneVisible(ctx, pane, 60)
+		t.Fatalf("delivering the two-question form failed: %v\npane:\n%s", err, last)
+	}
+
+	var last string
+	deadline = time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		content, err := cli.ReadPaneVisible(ctx, pane, 60)
+		if err == nil {
+			last = content
+			if _, standing := domain.MultiTabForm(content); !standing &&
+				strings.Contains(content, "Which shape? → Circle") &&
+				strings.Contains(content, "Which speed? → Slow") {
+				return
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("the form was not submitted with Circle/Slow.\npane:\n%s", last)
 }
 
 // TestRealClaudePreviewMCQDelivery drives a REAL Claude AskUserQuestion form

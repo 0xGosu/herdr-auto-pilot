@@ -16,8 +16,9 @@ import (
 )
 
 // Multi-tab MCQ forms (Claude AskUserQuestion / plan-mode) show ONE question
-// at a time; the tab header (`← ☐ … ✔ Submit →`) is the only signal that
-// more exist. A single visible read under-captures the situation, so the
+// at a time; the tab header (`← ☐ … ✔ Submit →`, or `Ask  … ✔   …   Submit`
+// since Claude Code v2.1.339) is the only signal that more exist. A single
+// visible read under-captures the situation, so the
 // daemon sweeps the form with Right-arrow keystrokes, captures every tab
 // (Submit included), resets to the first tab, and aggregates the captures
 // into one content block that feeds the signature, the escalation body, and

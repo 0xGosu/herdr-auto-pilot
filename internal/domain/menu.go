@@ -88,8 +88,9 @@ func CheckedOutside(frame string, chosen []string) []string {
 // ClearCheckboxMarks rewrites a form's selection state back to untouched, so
 // two renders of the same form compare equal regardless of what a partial
 // delivery toggled. That means the option boxes AND the tab header's answered
-// marks: ticking a checkbox flips its tab from ☐ to ☒ while the form still
-// stands (verified live 2026-07-20), so normalizing the boxes alone would
+// marks: ticking a checkbox flips its tab from ☐ to ☒ (since v2.1.339, appends
+// " ✔" to its label) while the form still stands (verified live 2026-07-20),
+// so normalizing the boxes alone would
 // still compare unequal and the comparison would reject the very
 // partially-delivered form it exists to accept.
 //
@@ -98,8 +99,12 @@ func CheckedOutside(frame string, chosen []string) []string {
 // set, so nothing that decides safety is hidden by the comparison.
 func ClearCheckboxMarks(content string) string {
 	content = checkedOptionRE.ReplaceAllString(content, "${1}[ ]")
-	return mcqTabHeaderRE.ReplaceAllStringFunc(content, func(header string) string {
-		return strings.ReplaceAll(header, "☒", "☐")
+	return mcqTabHeaderRE.ReplaceAllStringFunc(content, func(line string) string {
+		header, ok := parseMCQTabHeader(line)
+		if !ok {
+			return line
+		}
+		return header.clearAnsweredMarks(line)
 	})
 }
 

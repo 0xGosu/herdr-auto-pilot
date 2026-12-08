@@ -1,0 +1,45 @@
+❯ Now use AskUserQuestion with exactly 2 questions: Q1 header 'Langs' question 'Which languages?' multiSelect true, options Go, Rust, Python. Q2 header 'Style'
+  question 'Which style?' options Terse, Verbose, each option WITH a preview field (a short code snippet). Do nothing else.
+  ⎿  Invalid tool parameters
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Langs ✔   Style   Submit
+
+  Which languages?
+  ❯ 1. [✔] Go
+           Go
+    2. [ ] Rust
+           Rust
+    3. [✔] Python
+           Python
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · Space to toggle · Esc to cancel
