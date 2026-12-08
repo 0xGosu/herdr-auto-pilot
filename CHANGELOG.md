@@ -8,6 +8,10 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.82
+
+- Fixed Claude Code 2.1.339 multi-question forms being read as single-question choices: hap now reads the new `Ask  … Submit` tab row, so these forms are swept and answered tab by tab again instead of escalating with a one-tab suggestion
+
 ## 0.9.81
 
 - Fixed Claude Code 2.1.330+ multi-question forms escalating as `[herdr_unreachable] sweep failed` on their Submit tab instead of being answered (#605)
