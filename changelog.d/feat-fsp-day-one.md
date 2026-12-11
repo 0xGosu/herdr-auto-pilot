@@ -1,1 +1,0 @@
-- Full self-prompting can now be enabled from day one: the requirement of at least 10 graduated (autonomous) rules is gone. Enabling still needs a configured `llm.command` and is still refused while paused, and every safety control (kill switch, never-auto rules, the irreversible-command check, the `[limits]` ceilings when `honour_limits` is on) still gates each delivery.
