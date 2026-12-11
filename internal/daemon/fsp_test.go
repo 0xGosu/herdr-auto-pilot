@@ -3,14 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
 )
@@ -22,15 +20,14 @@ const fspOn = `
 enabled = true
 `
 
-// newFSPHarness builds a harness whose runtime preconditions hold: a
-// configured LLM port and MinFSPGraduatedRules graduated rules.
+// newFSPHarness builds a harness whose runtime precondition holds: a
+// configured LLM port. No learned rules are seeded — the mode needs none.
 func newFSPHarness(t *testing.T, cfgTOML string) *harness {
 	t.Helper()
 	h := newHarnessConsult(t, cfgTOML,
 		func(ctx context.Context, req domain.LLMRequest) (*domain.LLMDecision, error) {
 			return &domain.LLMDecision{Action: domain.ActionNoop}, nil
 		})
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	return h
 }
 
@@ -134,7 +131,6 @@ func newFSPHarnessWithSeams(t *testing.T, cfgTOML string) (*harness, *fspSeams) 
 		o.DisableFSP = seams.disable
 		o.AcceptGeneratedTask = seams.accept
 	})
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	return h, seams
 }
 
@@ -147,19 +143,6 @@ func saturateConsecutive(t *testing.T, h *harness, agentID string, n int) {
 		AgentID: agentID, ConsecutiveAuto: n, WindowStart: time.Now(), CountInWindow: 0,
 	}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func seedGraduatedSignatures(t *testing.T, h *harness, n int) {
-	t.Helper()
-	ctx := context.Background()
-	for i := 0; i < n; i++ {
-		if err := h.raw.UpsertSignature(ctx, domain.SignatureState{
-			Signature: fmt.Sprintf("approval:full self-prompting-grad-%d", i), SituationType: domain.SituationApproval,
-			AgentType: "claude", Mode: domain.ModeAutonomous, UpdatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -433,21 +416,37 @@ func TestFSPImmediateStaleScreenDismisses(t *testing.T) {
 	}
 }
 
-// TestFSPPreconditionDriftSkipsAndConfigUntouched: rules dropping below
-// the minimum turns the pass off (fail closed) without rewriting the
-// operator's config; restoring the rules revives it with no other action.
-func TestFSPPreconditionDriftSkipsAndConfigUntouched(t *testing.T) {
+// TestFSPRunsWithNoLearnedRules: the mode needs no graduated rules — on a
+// database that has never learned anything, a fresh escalation with a proposed
+// answer is still accepted.
+func TestFSPRunsWithNoLearnedRules(t *testing.T) {
 	h := newFSPHarness(t, fspOn)
 	ctx := context.Background()
 	h.herdr.setPane(approvalPane)
-	if _, err := h.raw.DeleteSignature(ctx, "approval:full self-prompting-grad-0"); err != nil {
-		t.Fatal(err)
+	if n, err := h.raw.CountSignaturesByMode(ctx, string(domain.ModeAutonomous)); err != nil || n != 0 {
+		t.Fatalf("fixture must hold no graduated rules: n=%d err=%v", n, err)
 	}
 	id := seedAgedEscalation(t, h, "pA", approvalPane, domain.SituationApproval, "respond: Yes", 5*time.Second)
 
 	h.daemon.autoAcceptEscalations(ctx, parked("pA", "blocked"))
+	if got := auditStatus(t, h, id); got != domain.AuditStatusAutoAccepted {
+		t.Fatalf("no learned rules: status = %q, want %q", got, domain.AuditStatusAutoAccepted)
+	}
+}
+
+// TestFSPPreconditionDriftSkipsAndConfigUntouched: llm.command going away turns
+// the pass off (fail closed) without rewriting the operator's config;
+// restoring it revives the mode with no other action.
+func TestFSPPreconditionDriftSkipsAndConfigUntouched(t *testing.T) {
+	h := newFSPHarness(t, fspOn)
+	ctx := context.Background()
+	h.herdr.setPane(approvalPane)
+	h.llm.configured = false
+	id := seedAgedEscalation(t, h, "pA", approvalPane, domain.SituationApproval, "respond: Yes", 5*time.Second)
+
+	h.daemon.autoAcceptEscalations(ctx, parked("pA", "blocked"))
 	if got := auditStatus(t, h, id); got != "escalated" {
-		t.Fatalf("below the rule minimum: status = %q, want escalated", got)
+		t.Fatalf("llm.command unconfigured: status = %q, want escalated", got)
 	}
 	data, err := os.ReadFile(h.cfgPath)
 	if err != nil {
@@ -457,7 +456,7 @@ func TestFSPPreconditionDriftSkipsAndConfigUntouched(t *testing.T) {
 		t.Fatalf("the daemon rewrote the operator's config:\n%s", data)
 	}
 
-	seedGraduatedSignatures(t, h, 1) // restore the tenth rule
+	h.llm.configured = true
 	h.daemon.autoAcceptEscalations(ctx, parked("pA", "blocked"))
 	if got := auditStatus(t, h, id); got != domain.AuditStatusAutoAccepted {
 		t.Fatalf("restored preconditions: status = %q, want %q", got, domain.AuditStatusAutoAccepted)
@@ -675,7 +674,6 @@ func TestFSPImmediateAcceptRunsOffTheSelectLoop(t *testing.T) {
 		block.HerdrPort = fh
 		return block
 	}, fl, fl, nil)
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	ctx := context.Background()
 	h.herdr.setPane(approvalPane)
 	h.herdr.setAgents(parked("pA", "blocked"))
@@ -1167,7 +1165,6 @@ func TestFSPFinalizeRetryKeepsTheAttribution(t *testing.T) {
 			return flaky
 		},
 		func(o *Options) { o.DisableFSP = seams.disable })
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	ctx := context.Background()
 	h.herdr.setPane(approvalPane)
 	id := seedAgedEscalation(t, h, "pA", approvalPane, domain.SituationApproval, "respond: Yes", 5*time.Second)
@@ -1448,7 +1445,6 @@ func TestFSPGeneratedTaskTakesTheLifecycleBarrier(t *testing.T) {
 			return observed
 		},
 		func(o *Options) { o.AcceptGeneratedTask = seams.accept })
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	ctx := context.Background()
 	idlePane := "All tests pass. Task is complete.\n"
 	h.herdr.setPane(idlePane)

@@ -214,11 +214,11 @@ type Escalations struct {
 // no population to exclude.
 //
 // The flag can be persisted here freely, but it only grants autonomy while
-// the runtime preconditions hold: at least MinFSPGraduatedRules
-// graduated (autonomous) rules in the database and a configured llm.command.
-// Enabling through any hap surface is refused until they are met; a
-// hand-edited config that jumps the gun loads fine and the daemon simply
-// reports the mode as inactive until the preconditions are satisfied.
+// the runtime precondition holds: a configured llm.command. No learned rules
+// are required, so the mode may be enabled from day one. Enabling through any
+// hap surface is refused while paused or without an llm.command; a hand-edited
+// config that jumps the gun loads fine and the daemon simply reports the mode
+// as inactive until the precondition is satisfied.
 type FullSelfPrompting struct {
 	// Enabled is the master switch. Defaults to off.
 	Enabled bool `toml:"enabled"`
@@ -292,12 +292,6 @@ type FullSelfPrompting struct {
 
 // OrchestratorConfigured reports whether an orchestrator command is set.
 func (f FullSelfPrompting) OrchestratorConfigured() bool { return len(f.OrchestratorAgentCommand) > 0 }
-
-// MinFSPGraduatedRules is how many graduated (autonomous) rules the
-// database must hold before full self-prompting mode may be enabled. A constant, not a
-// config key, on purpose: it is a safety precondition for granting the daemon
-// blanket autonomy, and a knob could be set to 0 and defeat it.
-const MinFSPGraduatedRules = 10
 
 // AutoAccept configures automatic acceptance of escalations the operator has
 // left pending too long (see the daemon's auto-accept pass).

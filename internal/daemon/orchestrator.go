@@ -24,8 +24,8 @@ package daemon
 //     session — only a pane it opened for a start that failed.
 //
 // "The mode is on" means the operator's switch (enabled, not stood down at a
-// ceiling), deliberately NOT fspActive's preconditions: a herd whose graduated
-// rules or llm.command lapsed is one where FSP answers LESS, which is when the
+// ceiling), deliberately NOT fspActive's preconditions: a herd whose
+// llm.command lapsed is one where FSP answers LESS, which is when the
 // orchestrator is most useful, and the operator can turn it off with the same
 // key.
 

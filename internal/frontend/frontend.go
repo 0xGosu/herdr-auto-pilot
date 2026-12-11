@@ -241,8 +241,8 @@ type Status struct {
 	// FullSelfPrompting reports that full self-prompting mode is enabled in config.
 	FullSelfPrompting bool
 	// FullSelfPromptingBlocked names the runtime precondition a configured-on
-	// full self-prompting mode no longer meets (graduated rules below the minimum,
-	// llm.command cleared), "" when the mode is off or actually running.
+	// full self-prompting mode no longer meets (llm.command cleared), "" when
+	// the mode is off or actually running.
 	// Best-effort, like Drift.
 	FullSelfPromptingBlocked string
 
@@ -342,7 +342,7 @@ func (a *App) GetStatus(ctx context.Context, opts ...StatusOption) (Status, erro
 			})
 	}
 	if cfgErr == nil {
-		reads = append(reads, func() { fspBlocked = a.fspBlockedReason(ctx, cfg) })
+		reads = append(reads, func() { fspBlocked = a.fspBlockedReason(cfg) })
 	}
 	Concurrently(reads...)
 

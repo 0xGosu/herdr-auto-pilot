@@ -7868,8 +7868,8 @@ func (m Model) View() string {
 			"⚠ embedding model changed — %d of %d rules need re-compute; press R or run: hap signatures reembed",
 			d.Stale, d.Total)))
 	}
-	// Full self-prompting configured on but not actually running (graduated rules
-	// dropped below the minimum, llm.command cleared): the header still says
+	// Full self-prompting configured on but not actually running (llm.command
+	// cleared): the header still says
 	// FULL SELF-PROMPTING — that is the operator's configured intent — so this line
 	// carries the "but nothing is being accepted" truth.
 	if m.data.status.FullSelfPrompting && m.data.status.FullSelfPromptingBlocked != "" {

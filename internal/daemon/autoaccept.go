@@ -973,12 +973,12 @@ func (d *Daemon) autoAcceptAgentSuppressed(ctx context.Context, agentID string, 
 }
 
 // fspActive reports whether the full self-prompting pass may run right now:
-// configured on AND the runtime preconditions still hold (a configured
-// llm.command, at least config.MinFSPGraduatedRules graduated rules).
-// All checks fail closed. The preconditions were verified when the mode was
-// enabled, but the world moves — rules get deleted, llm.command gets cleared
-// — so a configured-on mode that no longer qualifies reverts to the normal
-// escalation flow, logged once per degradation episode. The config is never
+// configured on AND the runtime precondition still holds (a configured
+// llm.command). There is no learned-rule minimum: the mode may run from day
+// one. The precondition was verified when the mode was enabled, but the world
+// moves — llm.command gets cleared — so a configured-on mode that no longer
+// qualifies reverts to the normal escalation flow, logged once per
+// degradation episode. The config is never
 // rewritten: the operator's intent stands, and status surfaces the blockage.
 func (d *Daemon) fspActive(ctx context.Context, cfg config.Config) bool {
 	if !cfg.FullSelfPrompting.Enabled {
@@ -996,14 +996,6 @@ func (d *Daemon) fspActive(ctx context.Context, cfg config.Config) bool {
 	reason := ""
 	if p := d.llmPort(); p == nil || !p.Configured() {
 		reason = "llm.command is no longer configured"
-	} else if n, err := d.opt.Store.CountSignaturesByMode(ctx, string(domain.ModeAutonomous)); err != nil {
-		// Fails closed like the others, and through the same latch: a store
-		// outage during an escalation storm must not turn this into a
-		// warn-per-event firehose.
-		reason = "graduated-rule count unreadable: " + err.Error()
-	} else if n < config.MinFSPGraduatedRules {
-		reason = fmt.Sprintf("only %d of %d required graduated (autonomous) rules remain",
-			n, config.MinFSPGraduatedRules)
 	}
 
 	d.mu.Lock()
@@ -1261,9 +1253,9 @@ func (d *Daemon) disableFSPAtCeiling(ctx context.Context, agentID, ceiling strin
 // fspStillOn is the CHEAP re-check run immediately before each claim: is the
 // mode still switched on right now?
 //
-// Deliberately not fspActive. That one also queries the store for the graduated
-// rule count, and this runs once per candidate row — up to the sweep's whole
-// candidate cap, on the select loop. The runtime PRECONDITIONS it checks were
+// Deliberately not fspActive. That one also asks the LLM port and logs a
+// degradation episode, and this runs once per candidate row — up to the sweep's
+// whole candidate cap, on the select loop. The runtime PRECONDITIONS it checks were
 // evaluated once when the sweep began and do not need re-polling per row;
 // what can change under us mid-sweep is an operator action, and both of its
 // forms are in memory here: the config snapshot (their `config set … false`,

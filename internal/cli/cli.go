@@ -1938,8 +1938,7 @@ func printConfig(out io.Writer, cfg config.Config) {
 		// Printing three ceilings that nothing enforces reads as a broken
 		// plugin. But this function sees only CONFIG, and inertness needs the
 		// mode to be ACTIVE (daemon.limitsInert): a mode enabled without an
-		// llm.command, short of MinFSPGraduatedRules, or stood down by the
-		// ceiling latch has reverted to the ordinary flow, which still enforces
+		// llm.command or stood down by the ceiling latch has reverted to the ordinary flow, which still enforces
 		// every one of these. So the note is phrased CONDITIONALLY — a flat
 		// "not enforced" would tell an operator a live safety control is off.
 		// `hap status` is what reports whether the mode is actually active.

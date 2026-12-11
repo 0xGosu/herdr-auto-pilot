@@ -159,14 +159,6 @@ func TestFSPSectionEncodesOutsideTaskSources(t *testing.T) {
 	}
 }
 
-// TestMinFSPGraduatedRulesIsMeaningful pins the constant so an accidental
-// zeroing (which would let full self-prompting enable with an empty database) is loud.
-func TestMinFSPGraduatedRulesIsMeaningful(t *testing.T) {
-	if config.MinFSPGraduatedRules < 1 {
-		t.Fatalf("MinFSPGraduatedRules = %d; the enable gate is gone", config.MinFSPGraduatedRules)
-	}
-}
-
 // TestFSPBehaviorKeysDefaultOff: both opt-in behaviors must be off for an
 // install that never named them, so an upgrade never widens what the mode does.
 func TestFSPBehaviorKeysDefaultOff(t *testing.T) {
