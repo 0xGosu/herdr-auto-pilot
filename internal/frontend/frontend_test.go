@@ -2400,8 +2400,8 @@ func TestConfigFieldRegistryParity(t *testing.T) {
 		"escalations.auto_accept.error":          "30m",
 		"escalations.auto_accept.idle":           "0",
 		"escalations.auto_accept.unclassifiable": "0",
-		// false on purpose: enabling is gated on runtime preconditions (10
-		// graduated rules, llm.command) this shared fixture does not meet.
+		// false on purpose: enabling is gated on a runtime precondition
+		// (llm.command) this shared fixture does not meet.
 		// The enable path is exercised in fsp_test.go.
 		"full_self_prompting.enabled": "false",
 		// "true" on purpose, unlike the switch above: neither of these is

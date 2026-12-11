@@ -370,7 +370,6 @@ func TestLLMPromotionUnderInertLimitsIsNotRateLimited(t *testing.T) {
 		func(ctx context.Context, req domain.LLMRequest) (*domain.LLMDecision, error) {
 			return &domain.LLMDecision{Action: "Yes", ConfidentScore: 99}, nil
 		})
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	h.herdr.setPane(approvalPane)
 	saturateConsecutive(t, h, "pA", 99)
 

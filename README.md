@@ -1805,13 +1805,11 @@ never resumes on its way to the toggle; while automation is paused, `rr` resumes
 instead, since enabling is refused then anyway. (Capital `R` is unchanged:
 re-compute embeddings, immediately.)
 
-**Enabling is refused until the daemon has earned it** — at least **10**
-graduated (autonomous) rules and a configured `[llm].command`, and never while
-the kill switch is active. The error names every missing requirement at once.
-Disabling always succeeds.
+**Enabling needs a configured `[llm].command`** and is refused while the kill
+switch is active. No learned rules are required — you can enable it on day one.
+The error names every missing requirement at once. Disabling always succeeds.
 
-The preconditions stay live: delete rules below the minimum or clear
-`[llm].command` and the mode goes inactive — escalations queue for you again —
+The precondition stays live: clear `[llm].command` and the mode goes inactive — escalations queue for you again —
 **without your config being rewritten**. `hap status` and the TUI banner then
 read `ON but INACTIVE` with the reason until you fix it or turn the mode off.
 

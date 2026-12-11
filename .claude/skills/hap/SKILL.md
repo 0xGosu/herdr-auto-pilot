@@ -1362,18 +1362,18 @@ herdr immediately before delivery.
 hap config set full_self_prompting.enabled true
 ```
 
-**Enabling is refused until the daemon has earned it:** at least **10** graduated
-(autonomous) rules AND a configured `llm.command`, and never while paused. The
+**Enabling needs a configured `llm.command`**, and is refused while paused. No
+learned rules are required — the mode can be enabled on a fresh install. The
 error names every missing requirement at once. Turning it off is never refused.
 
-The preconditions stay live. Delete rules below the minimum or clear
-`llm.command` and the mode goes **inactive** — escalations queue for you again —
-without your config being rewritten. `hap status` shows one of:
+The precondition stays live. Clear `llm.command` and the mode goes **inactive** —
+escalations queue for you again — without your config being rewritten.
+`hap status` shows one of:
 
 ```
 full self-prompting:           off
 full self-prompting:           ON — escalations with a proposed answer are answered automatically
-full self-prompting:           ON but INACTIVE — only 4 of 10 required graduated (autonomous) rules remain
+full self-prompting:           ON but INACTIVE — llm.command is no longer configured
 ```
 
 An escalation the mode answered is audited as `fsp-sent` (a timed auto-accept

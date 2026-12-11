@@ -2,16 +2,12 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/0xGosu/herdr-auto-pilot/internal/config"
-	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
 	"github.com/0xGosu/herdr-auto-pilot/internal/store"
 )
@@ -34,14 +30,6 @@ func fspTestApp(t *testing.T) *frontend.App {
 	ctx := context.Background()
 	if _, err := app.SetField(ctx, "llm.command", `claude -p "decide"`); err != nil {
 		t.Fatal(err)
-	}
-	for i := 0; i < config.MinFSPGraduatedRules; i++ {
-		if err := st.UpsertSignature(ctx, domain.SignatureState{
-			Signature: fmt.Sprintf("approval:tui-grad-%d", i), SituationType: domain.SituationApproval,
-			AgentType: "claude", Mode: domain.ModeAutonomous, UpdatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	return app
 }
@@ -306,8 +294,8 @@ func TestHeaderShowsFullSelfPromptingAndPausedWins(t *testing.T) {
 func TestFullSelfPromptingBlockedBanner(t *testing.T) {
 	m := testModel(t)
 	m.data.status.FullSelfPrompting = true
-	m.data.status.FullSelfPromptingBlocked = "only 4 of 10 required graduated (autonomous) rules remain"
-	if v := m.View(); !strings.Contains(v, "full self-prompting is ON but inactive: only 4 of 10") {
+	m.data.status.FullSelfPromptingBlocked = "llm.command is no longer configured"
+	if v := m.View(); !strings.Contains(v, "full self-prompting is ON but inactive: llm.command is no longer") {
 		t.Error("blocked banner missing")
 	}
 	m.data.status.FullSelfPromptingBlocked = ""

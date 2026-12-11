@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/control"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
@@ -340,7 +339,6 @@ func fspPagedHarness(t *testing.T) *harness {
 		func(ctx context.Context, req domain.LLMRequest) (*domain.LLMDecision, error) {
 			return &domain.LLMDecision{Action: "Yes", ConfidentScore: 50, Rationale: "low"}, nil
 		})
-	seedGraduatedSignatures(t, h, config.MinFSPGraduatedRules)
 	h.daemon.verifyUnblockDelay = 20 * time.Millisecond
 	return h
 }

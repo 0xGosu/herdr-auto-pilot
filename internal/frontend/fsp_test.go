@@ -2,34 +2,15 @@ package frontend_test
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
-	"github.com/0xGosu/herdr-auto-pilot/internal/store"
 	"github.com/0xGosu/herdr-auto-pilot/internal/taskfile"
 )
-
-// seedGraduatedRules writes n autonomous signatures, the enable gate's
-// currency.
-func seedGraduatedRules(t *testing.T, st *store.Store, n int) {
-	t.Helper()
-	ctx := context.Background()
-	for i := 0; i < n; i++ {
-		if err := st.UpsertSignature(ctx, domain.SignatureState{
-			Signature: fmt.Sprintf("approval:grad-%d", i), SituationType: domain.SituationApproval,
-			AgentType: "claude", Mode: domain.ModeAutonomous, UpdatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 func setLLMCommand(t *testing.T, app *frontend.App) {
 	t.Helper()
@@ -47,16 +28,18 @@ func TestSetFullSelfPromptingRefusesWithoutPreconditions(t *testing.T) {
 
 	err := app.SetFullSelfPrompting(ctx, true)
 	if err == nil {
-		t.Fatal("enable succeeded with 0 graduated rules and no llm.command")
+		t.Fatal("enable succeeded with no llm.command")
 	}
 	for _, want := range []string{
 		"cannot enable full self-prompting",
-		fmt.Sprintf("only 0 of %d required graduated", config.MinFSPGraduatedRules),
 		"llm.command is not configured",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not name %q", err, want)
 		}
+	}
+	if strings.Contains(err.Error(), "graduated") {
+		t.Errorf("refusal %q names a learned-rule minimum; the mode needs none", err)
 	}
 	cfg, err2 := app.Config()
 	if err2 != nil {
@@ -67,35 +50,36 @@ func TestSetFullSelfPromptingRefusesWithoutPreconditions(t *testing.T) {
 	}
 }
 
-// TestSetFullSelfPromptingRefusesBelowRuleMinimum: llm.command alone is not enough,
-// and the count in the message is the real one.
-func TestSetFullSelfPromptingRefusesBelowRuleMinimum(t *testing.T) {
+// TestSetFullSelfPromptingEnablesWithNoLearnedRules: the mode may be enabled
+// from day one — an llm.command on a database that has learned nothing is
+// enough, and status reports it active.
+func TestSetFullSelfPromptingEnablesWithNoLearnedRules(t *testing.T) {
 	app, st := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules-1)
+	if n, err := st.CountSignaturesByMode(ctx, string(domain.ModeAutonomous)); err != nil || n != 0 {
+		t.Fatalf("fixture must hold no graduated rules: n=%d err=%v", n, err)
+	}
 
-	err := app.SetFullSelfPrompting(ctx, true)
-	if err == nil {
-		t.Fatal("enable succeeded below the graduated-rule minimum")
+	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
+		t.Fatalf("enable refused on a fresh database: %v", err)
 	}
-	want := fmt.Sprintf("only %d of %d required graduated",
-		config.MinFSPGraduatedRules-1, config.MinFSPGraduatedRules)
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("refusal %q does not carry the real count %q", err, want)
+	status, err := app.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(err.Error(), "llm.command") {
-		t.Errorf("refusal %q names llm.command, which IS configured", err)
+	if !status.FullSelfPrompting || status.FullSelfPromptingBlocked != "" {
+		t.Errorf("status = on:%v blocked:%q, want on and active",
+			status.FullSelfPrompting, status.FullSelfPromptingBlocked)
 	}
 }
 
 // TestSetFullSelfPromptingRefusesWhilePaused: the kill switch blocks enabling on every
 // surface, not just the TUI's local check.
 func TestSetFullSelfPromptingRefusesWhilePaused(t *testing.T) {
-	app, st := testApp(t)
+	app, _ := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 	if _, err := app.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -111,10 +95,9 @@ func TestSetFullSelfPromptingRefusesWhilePaused(t *testing.T) {
 
 // TestSetFullSelfPromptingEnablesWhenPreconditionsHold, and shows up in status.
 func TestSetFullSelfPromptingEnablesWhenPreconditionsHold(t *testing.T) {
-	app, st := testApp(t)
+	app, _ := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 
 	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
 		t.Fatalf("enable refused with preconditions met: %v", err)
@@ -139,20 +122,23 @@ func TestSetFullSelfPromptingEnablesWhenPreconditionsHold(t *testing.T) {
 }
 
 // TestSetFullSelfPromptingDisableAlwaysSucceeds: turning autonomy OFF must never be
-// refusable — not by the pause, not by a store that lost its rules.
+// refusable — not by the pause, not by a store that lost its rules, not by a
+// cleared llm.command.
 func TestSetFullSelfPromptingDisableAlwaysSucceeds(t *testing.T) {
 	app, st := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	// Worst plausible moment: paused, and the graduated rules are gone.
+	// Worst plausible moment: paused, the rules gone, the LLM unconfigured.
 	if _, err := app.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ClearLearnedData(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SetField(ctx, "llm.command", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.SetFullSelfPrompting(ctx, false); err != nil {
@@ -170,14 +156,13 @@ func TestSetFullSelfPromptingDisableAlwaysSucceeds(t *testing.T) {
 // TestFSPStatusReportsBlockedReason: configured on, then the world
 // regresses — status carries the reason while the config stays untouched.
 func TestFSPStatusReportsBlockedReason(t *testing.T) {
-	app, st := testApp(t)
+	app, _ := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ClearLearnedData(ctx); err != nil {
+	if _, err := app.SetField(ctx, "llm.command", ""); err != nil {
 		t.Fatal(err)
 	}
 	status, err := app.GetStatus(ctx)
@@ -187,48 +172,8 @@ func TestFSPStatusReportsBlockedReason(t *testing.T) {
 	if !status.FullSelfPrompting {
 		t.Error("Status.FullSelfPrompting flipped off; the operator's config did not change")
 	}
-	if !strings.Contains(status.FullSelfPromptingBlocked, fmt.Sprintf("0 of %d", config.MinFSPGraduatedRules)) {
-		t.Errorf("Status.FullSelfPromptingBlocked = %q, want the graduated-rule shortfall", status.FullSelfPromptingBlocked)
-	}
-}
-
-// countErrorStore fails only the graduated-rule count, leaving every other
-// query intact — the shape of a transient SQLite error under load.
-type countErrorStore struct {
-	ports.FrontendStore
-}
-
-func (s countErrorStore) CountSignaturesByMode(context.Context, string) (int64, error) {
-	return 0, errors.New("induced count failure")
-}
-
-// TestFSPStatusFailsClosedOnUnreadableCount: the daemon treats an
-// unreadable graduated-rule count as "mode inactive" (fspActive fails
-// closed), so status must not report the mode as active — that would tell the
-// operator escalations are being answered while nothing is answering them.
-// Status describes runtime behavior, not configured intent.
-func TestFSPStatusFailsClosedOnUnreadableCount(t *testing.T) {
-	app, st := testApp(t)
-	ctx := context.Background()
-	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
-	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
-		t.Fatal(err)
-	}
-
-	app.Store = countErrorStore{FrontendStore: st}
-	status, err := app.GetStatus(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !status.FullSelfPrompting {
-		t.Error("Status.FullSelfPrompting = false; the operator's config is unchanged")
-	}
-	if status.FullSelfPromptingBlocked == "" {
-		t.Fatal("an unreadable count reported full self-prompting as ACTIVE; the daemon fails closed on that same query")
-	}
-	if !strings.Contains(status.FullSelfPromptingBlocked, "unreadable") {
-		t.Errorf("FullSelfPromptingBlocked = %q, want it to name the unreadable count", status.FullSelfPromptingBlocked)
+	if !strings.Contains(status.FullSelfPromptingBlocked, "llm.command is no longer configured") {
+		t.Errorf("Status.FullSelfPromptingBlocked = %q, want the missing llm.command", status.FullSelfPromptingBlocked)
 	}
 }
 
@@ -257,7 +202,6 @@ func TestFSPToggleRecordsAKillEvent(t *testing.T) {
 	app, st := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 
 	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
 		t.Fatal(err)
@@ -292,10 +236,9 @@ func TestFSPToggleRecordsAKillEvent(t *testing.T) {
 // write that changes nothing is not history. Without it, every TUI config-tab
 // save of the unchanged field would add a row.
 func TestFSPSetToSameValueRecordsNothing(t *testing.T) {
-	app, st := testApp(t)
+	app, _ := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 
 	// Off → off, twice: neither is a change.
 	if err := app.SetFullSelfPrompting(ctx, false); err != nil {
@@ -325,10 +268,9 @@ func TestFSPSetToSameValueRecordsNothing(t *testing.T) {
 // Config tab both reach the key WITHOUT the wrapper, and a trail that misses
 // them is worse than none — it reads as "nobody turned this on".
 func TestFSPToggleThroughConfigSetIsRecorded(t *testing.T) {
-	app, st := testApp(t)
+	app, _ := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 
 	if _, err := app.SetField(ctx, frontend.FSPFieldKey, "true"); err != nil {
 		t.Fatal(err)
@@ -357,10 +299,9 @@ func TestFSPRefusedEnableRecordsNothing(t *testing.T) {
 // scope filter, at the layer the operator actually drives: pause, then switch
 // full self-prompting off, and automation must still report itself paused.
 func TestPausedKillSwitchSurvivesAnFSPToggle(t *testing.T) {
-	app, st := testApp(t)
+	app, _ := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 	if err := app.SetFullSelfPrompting(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +361,6 @@ func TestFSPToggleIsRecordedUnderTheConfigLock(t *testing.T) {
 	app, st := testApp(t)
 	ctx := context.Background()
 	setLLMCommand(t, app)
-	seedGraduatedRules(t, st, config.MinFSPGraduatedRules)
 
 	obs := &lockObservingStore{FrontendStore: st, lockPath: app.ConfigPath + ".lock"}
 	app.Store = obs
@@ -448,7 +388,7 @@ func TestFSPRecordingIsSkippedWhenTheWriteIsRefused(t *testing.T) {
 	obs := &lockObservingStore{FrontendStore: st, lockPath: app.ConfigPath + ".lock"}
 	app.Store = obs
 
-	// No graduated rules and no llm.command: the enable gate refuses.
+	// No llm.command: the enable gate refuses.
 	if err := app.SetFullSelfPrompting(ctx, true); err == nil {
 		t.Fatal("enable succeeded with no preconditions met")
 	}
