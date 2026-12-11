@@ -8,6 +8,10 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.83
+
+- Full self-prompting can now be enabled from day one: the requirement of at least 10 graduated (autonomous) rules is gone. Enabling still needs a configured `llm.command` and is still refused while paused, and every safety control (kill switch, never-auto rules, the irreversible-command check, the `[limits]` ceilings when `honour_limits` is on) still gates each delivery.
+
 ## 0.9.82
 
 - Fixed Claude Code 2.1.339 multi-question forms being read as single-question choices: hap now reads the new `Ask  … Submit` tab row, so these forms are swept and answered tab by tab again instead of escalating with a one-tab suggestion
