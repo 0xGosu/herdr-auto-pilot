@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -447,6 +448,30 @@ func TestAMachineWithoutChatIsLeftAlone(t *testing.T) {
 	settle()
 	if n := a.waiting(nodeB); n != 0 || b.held() != 0 || len(a.mesh.Status()) != 0 {
 		t.Errorf("waiting %d, held %d, status %v", n, b.held(), a.mesh.Status())
+	}
+}
+
+// "offline" sends the operator to look at the other machine and "retrying" at
+// the network, so neither may be said of the wrong one. Only the lower id
+// offers: b, which waits to be called, must not call a live machine offline.
+func TestStatusTellsAnAbsentMachineFromAnUnreachableOne(t *testing.T) {
+	a, b := newMachines(t)
+	a.net.set(true, false)
+	state := func(m *machine, want ...string) func() bool {
+		return func() bool { st := m.mesh.Status(); return len(st) == 1 && slices.Contains(want, st[0].State) }
+	}
+	b.start()
+	eventually(t, "b waiting for a's call", state(b, "connecting"))
+	a.start()
+	eventually(t, "a failing to reach b", state(a, "retrying"))
+	gone := time.Now().Add(-10 * time.Minute)
+	if err := b.st.UpsertNode(context.Background(), domain.NodeInfo{Label: b.label, StartedAt: gone, LastSeen: gone, ChatEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "b seen as offline", state(a, "offline"))
+	settle()
+	if !state(a, "offline")() {
+		t.Errorf("a dead machine reads %v", a.mesh.Status())
 	}
 }
 

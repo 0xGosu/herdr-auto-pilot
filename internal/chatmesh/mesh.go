@@ -121,6 +121,7 @@ type Mesh struct {
 type peer struct {
 	id, machine string
 	startedAt   time.Time
+	live        bool // its daemon is running
 	try         *try
 	link        *link
 	answered    string // the last offer handled, by session
@@ -302,6 +303,7 @@ func (m *Mesh) meet(ctx context.Context, now time.Time) (map[string]bool, error)
 		}
 		p.machine = domain.ChatMachine(n.Label, "", n.ID)
 		known[n.ID], live[n.ID] = true, !domain.NodeStale(n, now)
+		p.live = live[n.ID]
 		if !live[n.ID] || !n.StartedAt.Equal(p.startedAt) {
 			// A daemon that just came up is worth trying at once.
 			p.failures, p.nextTry, p.startedAt = 0, time.Time{}, n.StartedAt
@@ -649,6 +651,9 @@ func (m *Mesh) publish(ctx context.Context) {
 			st.State = "connecting"
 		case now.Before(p.nextTry):
 			st.State = "retrying"
+		case p.live:
+			// The machine with the lower id offers; this one waits for it.
+			st.State = "connecting"
 		}
 		out = append(out, st)
 	}
