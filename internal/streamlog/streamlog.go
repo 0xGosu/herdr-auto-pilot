@@ -34,15 +34,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
-
-	_ "modernc.org/sqlite" // the store's driver; linked into every hap binary already
+	"github.com/0xGosu/herdr-auto-pilot/internal/localdb"
 )
 
 // FileName is the log's file name inside the state directory.
@@ -66,89 +62,19 @@ CREATE TABLE IF NOT EXISTS marks (
 );
 `
 
-// errClosed is returned by every call on a closed Log.
-var errClosed = errors.New("stream log is closed")
-
-// Log is a lazily opened handle on the event log. Construction touches
-// nothing: every hap command builds one, and only the few that emit or read
-// events should pay for opening a database.
-type Log struct {
-	path string
-
-	mu     sync.Mutex
-	db     *sql.DB
-	closed bool
-}
+// Log is a lazily opened handle on the event log (see localdb.File).
+type Log struct{ file *localdb.File }
 
 // New returns a handle on the log at path, opened on first use.
-func New(path string) *Log { return &Log{path: path} }
+func New(path string) *Log { return &Log{file: localdb.New(path, schema)} }
 
 // InStateDir returns a handle on the log in stateDir.
 func InStateDir(stateDir string) *Log { return New(filepath.Join(stateDir, FileName)) }
 
 // Path is the log's file path.
-func (l *Log) Path() string { return l.path }
+func (l *Log) Path() string { return l.file.Path() }
 
-// open opens and migrates the database once. A failure is NOT cached: a state
-// directory that was briefly unwritable must not disable the stream for the
-// rest of a long-lived process such as the daemon. A closed Log stays closed —
-// a late append during shutdown must not quietly reopen the file.
-func (l *Log) open() (*sql.DB, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return nil, errClosed
-	}
-	if l.db != nil {
-		return l.db, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
-		return nil, fmt.Errorf("stream log dir: %w", err)
-	}
-	db, err := sql.Open("sqlite", dsn(l.path))
-	if err != nil {
-		return nil, fmt.Errorf("open stream log: %w", err)
-	}
-	db.SetMaxOpenConns(4)
-	if err := migrate(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate stream log: %w", err)
-	}
-	l.db = db
-	return db, nil
-}
-
-// migrate creates the schema, retrying a moment on SQLITE_BUSY. Two processes
-// opening a FRESH file at once race to switch it to WAL, and SQLite answers
-// the loser BUSY at once — without its busy handler — because waiting could
-// deadlock; the winner is done within milliseconds.
-func migrate(db *sql.DB) error {
-	var err error
-	for attempt := 1; attempt <= 5; attempt++ {
-		if _, err = db.Exec(schema); err == nil || !busy(err) {
-			return err
-		}
-		time.Sleep(time.Duration(attempt) * 20 * time.Millisecond)
-	}
-	return err
-}
-
-func busy(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
-}
-
-// dsn mirrors the store's sqlite settings where they matter to a
-// multi-process writer: WAL, a busy timeout, and the write lock taken at
-// BEGIN (see store.sqliteDSN for the SQLITE_BUSY_SNAPSHOT reasoning).
-//
-// Spelled out rather than built with net/url: internal/privacy bans that
-// import outside the egress allowlist, and these values need no escaping.
-func dsn(path string) string {
-	p := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
-	return "file:" + p + "?_txlock=immediate" +
-		"&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-}
+func (l *Log) open() (*sql.DB, error) { return l.file.DB() }
 
 // Append records ev and returns the sequence number it was given, or 0 when
 // ev.Dedupe names a mark already set. The mark and the event are written in
@@ -335,14 +261,4 @@ func (l *Log) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 
 // Close releases the database, if it was ever opened, and refuses every later
 // call.
-func (l *Log) Close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.closed = true
-	if l.db == nil {
-		return nil
-	}
-	err := l.db.Close()
-	l.db = nil
-	return err
-}
+func (l *Log) Close() error { return l.file.Close() }

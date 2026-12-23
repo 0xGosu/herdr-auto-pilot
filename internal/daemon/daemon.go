@@ -54,6 +54,8 @@ type Options struct {
 	// Stream is the machine-local orchestrator event log (`hap stream
 	// orchestrator`). nil records nothing.
 	Stream ports.StreamLog
+	// Chat is this machine's chat messages (`hap chat`). nil is no chat.
+	Chat   ports.ChatLog
 	Notify ports.NotifyPort
 	LLM    ports.LLMPort
 	// LLMFactory, when set, rebuilds the LLM port from the freshly loaded

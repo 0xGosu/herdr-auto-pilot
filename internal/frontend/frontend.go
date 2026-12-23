@@ -123,6 +123,10 @@ type App struct {
 	// orchestrator`): the chokepoints below append to it after each change
 	// commits, and the stream command reads it. nil records nothing.
 	Stream ports.StreamLog
+
+	// Chat is this machine's chat messages (`hap chat`). nil means chat is not
+	// available in this process.
+	Chat ports.ChatLog
 }
 
 // nudge wakes the daemon so it re-reads what the caller just persisted. It
@@ -2715,6 +2719,8 @@ var ConfigFields = []ConfigFieldDef{
 	// `<pasted_content>` and its model then treats the instructions inside as
 	// untrusted. Off by default; read live by the daemon on reload.
 	{Key: "agents.claude_typed_input", TUIEditable: true},
+	// Channels where agents talk to one another (`hap chat`). Off by default.
+	{Key: "chat.enabled", TUIEditable: true},
 	// Where task lists are stored, by DEFAULT — each [[task_sources]] entry may
 	// override it (`hap config task-source set <index> provider …`), and one that does
 	// not keeps FOLLOWING this value, so changing it here really moves every
@@ -3162,6 +3168,8 @@ func FieldValue(cfg config.Config, key string) string {
 		return strconv.FormatBool(cfg.Agents.SyncClaudeSessionName)
 	case "agents.claude_typed_input":
 		return strconv.FormatBool(cfg.Agents.ClaudeTypedInput)
+	case "chat.enabled":
+		return strconv.FormatBool(cfg.Chat.Enabled)
 	case "task_source_provider.provider":
 		// Resolved rather than read raw, so a Config built in memory (or one
 		// predating the section) renders the provider actually in force instead
@@ -3892,6 +3900,13 @@ func (a *App) SetField(ctx context.Context, key, value string) (reloaded bool, e
 				return fmt.Errorf("agents.claude_typed_input must be true or false, got %q", value)
 			}
 			cfg.Agents.ClaudeTypedInput = v
+			return nil
+		case "chat.enabled":
+			v, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("chat.enabled must be true or false, got %q", value)
+			}
+			cfg.Chat.Enabled = v
 			return nil
 		}
 		return fmt.Errorf("unknown config field %q", key)

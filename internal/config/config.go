@@ -1835,6 +1835,15 @@ type Agents struct {
 	ClaudeTypedInput bool `toml:"claude_typed_input"`
 }
 
+// Chat holds the settings of `hap chat`, the channels agents talk to one
+// another in.
+type Chat struct {
+	// Enabled turns chat on for this machine. Off by default: a message is one
+	// agent's text entering another agent's context, which an operator should
+	// choose. Read by every `hap chat` command, so it needs no restart.
+	Enabled bool `toml:"enabled"`
+}
+
 // PaletteOverrides are optional per-role color overrides for the TUI
 // palette. Values are terminal color strings lipgloss accepts ("205",
 // "#ff5faf"), or "" to inherit the selected theme. Settable with `hap config
@@ -1877,6 +1886,7 @@ type Config struct {
 	TUI         TUI         `toml:"tui"`
 	CLI         CLI         `toml:"cli"`
 	Agents      Agents      `toml:"agents"`
+	Chat        Chat        `toml:"chat"`
 	// Database selects the store engine. Declared before TaskSources for the
 	// same reason TaskSourceProvider is (see below).
 	Database Database `toml:"database"`

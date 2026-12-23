@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,6 +165,26 @@ func TestStreamPruneRunsOnceADay(t *testing.T) {
 	if !last.Equal(now) {
 		t.Fatalf("a second prune was scheduled within a day (latch moved to %v)", last)
 	}
+}
+
+// The chat log ages out on the same daily pass, whether or not there is an
+// event log beside it.
+func TestStreamPruneCoversTheChatLog(t *testing.T) {
+	h := newHarness(t, "")
+	log := &pruneCountingChat{}
+	h.daemon.opt.Chat = log
+	h.daemon.maybePruneStream(time.Now())
+	waitFor(t, 2*time.Second, func() bool { return log.pruned.Load() == 1 })
+}
+
+type pruneCountingChat struct {
+	ports.ChatLog
+	pruned atomic.Int32
+}
+
+func (c *pruneCountingChat) Prune(context.Context, time.Time) (int64, error) {
+	c.pruned.Add(1)
+	return 0, nil
 }
 
 // seedCandidate writes a pending escalation auto-accept CAN take: a suggestion

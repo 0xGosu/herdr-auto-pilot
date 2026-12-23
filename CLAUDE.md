@@ -226,6 +226,16 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - Front ends poll a change token (`Store.Revision`, `frontend.App.ChangeKey`), one poll in flight. Config
   never enters the database; front ends draw ids from the daemon with no local fallback.
 
+### Chat (`hap chat`, `[chat]`)
+- Message bodies live in `<state>/chat.db` (`internal/chatlog`), never in the main store: the libsql replica
+  copies every table there to the server. Only `chat_channels` is in the store — fleet-wide, no `node_id`, and
+  listed by hand in `Store.SchemaCurrent` or an existing fleet never creates it.
+- A sender comes from `App.ChatSelf` (pane id → fresh roster), never from an argument; a pane nobody can vouch
+  for is refused, never signed `operator`.
+- A body is untrusted: `domain.CleanChatBody` on every write AND arrival; `ChatMessage.Text` indents
+  continuation lines so a body cannot forge a message.
+- Machine-local SQLite files open through `internal/localdb`.
+
 ### agy
 herdr 0.9.5 reports agy's shell approval, question form and trust prompt `blocked`, its file prompts and
 everything else idle/done; forms are parsed structurally (`internal/domain/agy.go`,

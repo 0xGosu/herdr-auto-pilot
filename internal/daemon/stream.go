@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/logging"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
@@ -361,12 +362,12 @@ func leftForAHuman(rec domain.AuditRecord, rep autoAcceptPassReport, passStart t
 	return rep.ran && rep.examined[rec.ID] && !rep.deferred[rec.ID]
 }
 
-// maybePruneStream drops events past streamlog.Retention, once a day, off the
-// loop. It has its own throttle rather than riding maybeRunRetentionSweep,
+// maybePruneStream drops events past streamlog.Retention, and chat messages
+// past chatlog.Retention, once a day, off the loop. It has its own throttle rather than riding maybeRunRetentionSweep,
 // which does nothing at all while both [logging] windows are switched off — a
 // setting about audit data that must not make this log grow forever.
 func (d *Daemon) maybePruneStream(now time.Time) {
-	if d.opt.Stream == nil {
+	if d.opt.Stream == nil && d.opt.Chat == nil {
 		return
 	}
 	d.mu.Lock()
@@ -377,7 +378,23 @@ func (d *Daemon) maybePruneStream(now time.Time) {
 	d.lastStreamPrune = now
 	d.mu.Unlock()
 	d.spawn(func() {
+		_ = logging.Guard("chat-prune", func() error {
+			if d.opt.Chat == nil {
+				return nil
+			}
+			n, err := d.opt.Chat.Prune(d.shutdownCtx, now.Add(-chatlog.Retention))
+			switch {
+			case err != nil:
+				slog.Warn("chat: prune failed", "error", err)
+			case n > 0:
+				slog.Info("chat: pruned aged messages", "messages", n)
+			}
+			return nil
+		})
 		_ = logging.Guard("stream-prune", func() error {
+			if d.opt.Stream == nil {
+				return nil
+			}
 			n, err := d.opt.Stream.Prune(d.shutdownCtx, now.Add(-streamlog.Retention))
 			switch {
 			case err != nil:

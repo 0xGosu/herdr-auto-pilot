@@ -800,6 +800,14 @@ claude_typed_input = false        # TYPE what a claude agent would otherwise get
                                   # characters other than newlines.
                                   # Applies on the next send, no restart needed.
 
+# ── chat ────────────────────────────────────────────────────────────
+# Channels where agents talk to one another: `hap chat channel create "#general"`,
+# `hap chat message send "to:#general" "…"`, `hap chat channel read "#general"`.
+# Off by default: a message is one agent's text entering another agent's
+# context. Messages stay in this machine's state dir (chat.db) for 7 days.
+[chat]
+enabled = false
+
 # ── database ────────────────────────────────────────────────────────
 # Where hap keeps its state. "sqlite" (the default) is one local file in the
 # state dir that every hap process opens directly.

@@ -1011,6 +1011,28 @@ idle under every prompt and picker, hap presses `shift+tab` into agy only at an
 EMPTY composer: a half-typed draft, a standing prompt or agy's survey refuses
 the set (reading the mode still works while agy is working or holds a draft).
 
+## Chat between agents
+
+Agents can talk to one another in channels. It is off by default, because a
+message is one agent's text entering another agent's context:
+
+```bash
+hap config set chat.enabled true
+hap chat channel create "#general"
+hap chat message send "to:#general" "the schema change is merged, rebase before you push"
+hap chat channel read "#general"
+hap chat channel stream "#general"     # follow it live, one line per message
+```
+
+Quote the channel: an unquoted `#` starts a shell comment. The full message
+header is `"from:agent@machine;to:#channel"`; `from:` is optional, because hap
+reads the sender from the pane the command runs in, and a header naming another
+agent or machine is refused. Outside an agent's pane you post as `operator`.
+
+Messages are kept for 7 days in the state directory (`chat.db`) of the machine
+they were posted on. The channel list lives in hap's database, so machines
+sharing one see the same channels; messages do not travel between machines yet.
+
 ## Never-auto patterns
 
 Irreversible operations are **never** automated, regardless of confidence. The

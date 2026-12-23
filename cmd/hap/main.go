@@ -20,6 +20,7 @@ import (
 
 	skilldoc "github.com/0xGosu/herdr-auto-pilot"
 	"github.com/0xGosu/herdr-auto-pilot/internal/buildinfo"
+	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
 	"github.com/0xGosu/herdr-auto-pilot/internal/cli"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/control"
@@ -318,6 +319,7 @@ func buildApp(paths config.Paths) (*frontend.App, func(), error) {
 	// Opened lazily on the first event, so a command that emits nothing never
 	// touches the file.
 	events := streamlog.InStateDir(paths.StateDir)
+	chat := chatlog.InStateDir(paths.StateDir)
 	app := &frontend.App{
 		Store:       st,
 		Herdr:       herdr.NewCLI(),
@@ -329,6 +331,7 @@ func buildApp(paths config.Paths) (*frontend.App, func(), error) {
 			return daemonlock.Info(paths)
 		},
 		Stream: events,
+		Chat:   chat,
 	}
 	// Desktop notifications only exist when herdr launched us as a managed
 	// pane — it injects HERDR_ENV=1 and the control socket there. Outside
@@ -336,7 +339,7 @@ func buildApp(paths config.Paths) (*frontend.App, func(), error) {
 	if herdr.InHerdr() {
 		app.Notifier = herdr.NewSocketNotifier(herdr.SocketPath())
 	}
-	return app, func() { st.Close(); events.Close() }, nil
+	return app, func() { st.Close(); events.Close(); chat.Close() }, nil
 }
 
 func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []string) error {
@@ -624,6 +627,8 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 	// so both write through one handle.
 	events := streamlog.InStateDir(paths.StateDir)
 	defer events.Close()
+	chat := chatlog.InStateDir(paths.StateDir)
+	defer chat.Close()
 	fspApp := &frontend.App{
 		Store:       st,
 		Herdr:       cliAdapter,
@@ -645,6 +650,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 		Herdr:             cliAdapter,
 		Events:            herdr.NewSubscriber(socketPath, cliAdapter),
 		Stream:            events,
+		Chat:              chat,
 		// Socket first, CLI as the transport backstop: `notification.show`
 		// answers whether the toast was actually painted, which is the
 		// difference between "the operator was told about this escalation" and
