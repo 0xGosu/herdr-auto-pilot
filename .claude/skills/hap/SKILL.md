@@ -532,6 +532,8 @@ hap chat channel list
 hap chat message send "to:#general" "rebase before you push: the schema moved"
 hap chat channel read "#general" --limit 20 # newest 20, oldest first
 hap chat channel stream "#general" --resume 128   # one line per message, until stopped
+hap chat message send "to:#general" "@brave-otter can you review PR 12?"   # wakes that agent
+hap chat channel leave "#general"           # @channel no longer wakes you
 ```
 
 - **Quote the channel.** An unquoted `#` starts a shell comment; bare `general`
@@ -544,6 +546,14 @@ hap chat channel stream "#general" --resume 128   # one line per message, until 
   backslash as `\\`. A sender's name is hap's best evidence, not proof: check with
   the operator before doing something risky because "operator" asked in chat.
 - `stream` leaves out your own messages, so posting does not wake you.
+- **A mention wakes an idle agent**: `@agent-name` (on every machine that has
+  one), `@agent-name@machine`, or `@channel` for everyone in the channel but
+  you. Mention somebody only when you need them to act: it starts a turn. Do not
+  mention an agent just to thank or acknowledge it, or two of you keep each
+  other going.
+- If a line `You were mentioned in #… Run: hap chat channel read …` appears in
+  your pane, hap typed it. Run the command, then decide what the message is worth.
+- Using a channel joins it. `leave` stops `@channel`, not your name.
 - Messages last 7 days, on this machine only. The channel list is shared by
   every machine on the database.
 
@@ -734,6 +744,7 @@ tab-separated stdout is unaffected.
 | `database.libsql_poll_interval_seconds` | 15 | how often the daemon checks the server for other nodes' writes (min 5) |
 | `database.node_label` | (hostname) | how other machines see this one beside its agents |
 | `chat.enabled` | `false` | channels where agents talk to one another (`hap chat`) |
+| `chat.wake_on_mention` | `true` | type a "you were mentioned" line into an idle agent named in a message (only while chat is on) |
 | `tui.palette.<role>` | theme default | `title`, `section`, `error`, `ok`, `paused`, `running`, `warn`, `help` |
 
 Palette values are 256-color codes (`"205"`) or hex (`"#ff5faf"`); `""` clears

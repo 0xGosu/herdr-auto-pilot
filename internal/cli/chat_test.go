@@ -224,3 +224,67 @@ func TestChatStreamResumesAndSkipsTheReadersOwnMessages(t *testing.T) {
 		t.Errorf("a cursor past the head was waited on:\n%s", out)
 	}
 }
+
+// Using a channel is joining it; leaving is remembered until the agent posts.
+func TestChatMembershipFollowsUse(t *testing.T) {
+	app, _ := chatApp(t)
+	ctx := context.Background()
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	in := func() bool {
+		m, err := app.Chat.Members(ctx, "general")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := m["w1:p1"]
+		return ok
+	}
+	if m, _ := app.Chat.Members(ctx, "general"); len(m) != 0 {
+		t.Errorf("the operator joined a channel: %v", m)
+	}
+	wantRefusal(t, app, "only an agent is in a channel", "channel", "leave", "#general")
+
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	if out := runCLI(t, app, "chat", "channel", "leave", "#general"); !strings.Contains(out, "you were not in") {
+		t.Errorf("leave before joining = %q", out)
+	}
+	runCLI(t, app, "chat", "channel", "read", "#general")
+	if in() {
+		t.Error("reading undid a leave")
+	}
+	runCLI(t, app, "chat", "message", "send", "to:#general", "back")
+	if !in() {
+		t.Error("posting did not join")
+	}
+	if out := runCLI(t, app, "chat", "channel", "leave", "general"); !strings.Contains(out, "left #general") || in() {
+		t.Errorf("leave = %q, still in = %v", out, in())
+	}
+}
+
+// An agent that read the channel by itself needs no wake for what it saw.
+func TestChatReadDropsTheWakesItShows(t *testing.T) {
+	app, _ := chatApp(t)
+	ctx := context.Background()
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	runCLI(t, app, "chat", "message", "send", "to:#general", "@otter one")
+	runCLI(t, app, "chat", "message", "send", "to:#general", "@otter two")
+	pend := func() (n int) {
+		w, err := app.Chat.PendingWakes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(w)
+	}
+	if err := app.Chat.RecordScan(ctx, 2, []domain.ChatWake{
+		{Seq: 1, Channel: "general", AgentID: "w1:p1"}, {Seq: 2, Channel: "general", AgentID: "w1:p1"}}); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, app, "chat", "channel", "read", "#general") // the operator
+	if pend() != 2 {
+		t.Fatal("somebody else's read dropped the agent's wakes")
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	runCLI(t, app, "chat", "channel", "read", "#general", "--limit", "1")
+	if pend() != 1 {
+		t.Errorf("%d wakes left after seeing one of two messages, want 1", pend())
+	}
+}

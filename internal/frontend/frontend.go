@@ -2724,6 +2724,7 @@ var ConfigFields = []ConfigFieldDef{
 	{Key: "agents.claude_typed_input", TUIEditable: true},
 	// Channels where agents talk to one another (`hap chat`). Off by default.
 	{Key: "chat.enabled", TUIEditable: true},
+	{Key: "chat.wake_on_mention", TUIEditable: true},
 	// Where task lists are stored, by DEFAULT — each [[task_sources]] entry may
 	// override it (`hap config task-source set <index> provider …`), and one that does
 	// not keeps FOLLOWING this value, so changing it here really moves every
@@ -3173,6 +3174,8 @@ func FieldValue(cfg config.Config, key string) string {
 		return strconv.FormatBool(cfg.Agents.ClaudeTypedInput)
 	case "chat.enabled":
 		return strconv.FormatBool(cfg.Chat.Enabled)
+	case "chat.wake_on_mention":
+		return strconv.FormatBool(cfg.Chat.WakeOnMention)
 	case "task_source_provider.provider":
 		// Resolved rather than read raw, so a Config built in memory (or one
 		// predating the section) renders the provider actually in force instead
@@ -3910,6 +3913,13 @@ func (a *App) SetField(ctx context.Context, key, value string) (reloaded bool, e
 				return fmt.Errorf("chat.enabled must be true or false, got %q", value)
 			}
 			cfg.Chat.Enabled = v
+			return nil
+		case "chat.wake_on_mention":
+			v, err := strconv.ParseBool(value)
+			if err != nil {
+				return fmt.Errorf("chat.wake_on_mention must be true or false, got %q", value)
+			}
+			cfg.Chat.WakeOnMention = v
 			return nil
 		}
 		return fmt.Errorf("unknown config field %q", key)

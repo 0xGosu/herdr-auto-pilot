@@ -48,6 +48,11 @@ const (
 	// the kind, which log and ignore it — in both cases the row still travels
 	// on the ordinary debounce, so the cost of a miss is latency only.
 	KindFleetPush Kind = "fleet-push"
+	// KindChat says this machine's chat log has a new message. Like
+	// KindFleetPush it drains none of the operator queues: agents talk far more
+	// often than operators act. A miss (an older daemon, or none) costs latency
+	// only, since the sweep looks at the log too.
+	KindChat Kind = "chat"
 )
 
 // ListenSocket creates an owner-only unix socket at path, removing a stale one
@@ -56,7 +61,7 @@ func ListenSocket(path string) (net.Listener, error) { return listen(path) }
 
 func validKind(kind Kind) bool {
 	return kind == KindReload || kind == KindWake || kind == KindReembed ||
-		kind == KindFleetPush
+		kind == KindFleetPush || kind == KindChat
 }
 
 type message struct {

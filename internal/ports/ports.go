@@ -320,8 +320,34 @@ type ChatLog interface {
 	SentSince(ctx context.Context, node, agent string, since time.Time) (int, error)
 	// Counts returns how many retained messages each channel has.
 	Counts(ctx context.Context) (map[string]int, error)
-	// Prune deletes messages stored before cutoff.
+	// Prune deletes messages stored before cutoff, and the wakes they caused.
 	Prune(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Join puts an agent of this machine in a channel. One that left stays out
+	// unless rejoin is set. A different terminalID is a different agent.
+	Join(ctx context.Context, channel, agentID, terminalID string, rejoin bool) error
+	// Leave takes an agent out; false means it was not in.
+	Leave(ctx context.Context, channel, agentID, terminalID string) (bool, error)
+	// Members maps the channel's agents to the terminal each joined from.
+	Members(ctx context.Context, channel string) (map[string]string, error)
+
+	// Unscanned returns up to limit messages not yet searched for mentions.
+	Unscanned(ctx context.Context, limit int) ([]domain.ChatMessage, error)
+	// RecordScan stores the wakes found in the messages up to and including
+	// through, and marks those searched, in one step: each message is searched
+	// once, whatever restarts in between.
+	RecordScan(ctx context.Context, through int64, wakes []domain.ChatWake) error
+	// PendingWakes returns every wake not yet made.
+	PendingWakes(ctx context.Context) ([]domain.ChatWake, error)
+	// ClaimWakes takes an agent's wakes off the list and records when it was
+	// woken. It runs BEFORE the keystrokes: a mention wakes at most once.
+	ClaimWakes(ctx context.Context, agentID string, seqs []int64, at time.Time) error
+	// DropWakes removes the agent's wakes for messages it has now read.
+	DropWakes(ctx context.Context, channel, agentID string, from, to int64) error
+	// LastWake is when the agent was last woken (zero: never).
+	LastWake(ctx context.Context, agentID string) (time.Time, error)
+	// LastChannelWake is when @channel last woke this channel, or is due to.
+	LastChannelWake(ctx context.Context, channel string) (time.Time, error)
 }
 
 // ChatChannelStore is the optional store capability behind the chat channel

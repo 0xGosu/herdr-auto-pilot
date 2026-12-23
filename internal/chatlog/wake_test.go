@@ -1,0 +1,95 @@
+package chatlog
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
+)
+
+func TestMembershipIsRememberedPerTerminal(t *testing.T) {
+	ctx, l := context.Background(), InStateDir(t.TempDir())
+	defer l.Close()
+	in := func() bool {
+		m, err := l.Members(ctx, "general")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := m["p1"]
+		return ok
+	}
+	join := func(terminal string, rejoin bool) {
+		if err := l.Join(ctx, "general", "p1", terminal, rejoin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join("t1", false)
+	if !in() {
+		t.Fatal("reading a channel did not join it")
+	}
+	if was, err := l.Leave(ctx, "general", "p1", "t1"); err != nil || !was || in() {
+		t.Fatalf("leave = %v, %v, still in = %v", was, err, in())
+	}
+	if join("t1", false); in() {
+		t.Error("reading after leaving put the agent back")
+	}
+	if join("t1", true); !in() {
+		t.Error("posting after leaving did not put the agent back")
+	}
+	_, _ = l.Leave(ctx, "general", "p1", "t1")
+	if join("t2", false); !in() {
+		t.Error("a new agent on a reused pane inherited the old one's leave")
+	}
+}
+
+func TestAMessageIsSearchedOnceAndAWakeClaimedOnce(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	l := InStateDir(dir)
+	seq, err := l.Append(ctx, domain.ChatMessage{ID: "m1", Channel: "general", SentAt: time.Now(), Body: "@p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := domain.ChatWake{Seq: seq, Channel: "general", AgentID: "p1", DueAt: time.Now(), Everyone: true}
+	if err := l.RecordScan(ctx, seq, []domain.ChatWake{w}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	l = InStateDir(dir) // a restarted daemon
+	defer l.Close()
+	if msgs, err := l.Unscanned(ctx, 10); err != nil || len(msgs) != 0 {
+		t.Errorf("a restart searched %d messages again (%v)", len(msgs), err)
+	}
+	if last, _ := l.LastChannelWake(ctx, "general"); last.IsZero() {
+		t.Error("the @channel cooldown did not survive a restart")
+	}
+	pending, err := l.PendingWakes(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %v, %v", pending, err)
+	}
+	if err := l.ClaimWakes(ctx, "p1", []int64{seq}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if pending, _ = l.PendingWakes(ctx); len(pending) != 0 {
+		t.Errorf("a claimed wake is still pending: %v", pending)
+	}
+	if last, _ := l.LastWake(ctx, "p1"); last.IsZero() {
+		t.Error("the agent's cooldown was not started")
+	}
+}
+
+func TestPruneTakesTheWakesOfThePrunedMessages(t *testing.T) {
+	ctx, l := context.Background(), InStateDir(t.TempDir())
+	defer l.Close()
+	seq, _ := l.Append(ctx, domain.ChatMessage{ID: "m1", Channel: "g", SentAt: time.Now(), Body: "x"})
+	if err := l.RecordScan(ctx, seq, []domain.ChatWake{{Seq: seq, Channel: "g", AgentID: "gone"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Prune(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if pending, _ := l.PendingWakes(ctx); len(pending) != 0 {
+		t.Errorf("a wake outlived its message: %v", pending)
+	}
+}

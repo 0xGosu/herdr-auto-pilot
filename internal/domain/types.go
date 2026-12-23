@@ -484,6 +484,9 @@ const (
 	// not about what is on the agent's screen, and "why did nothing happen when
 	// I answered that?" must be answerable from `hap audit`.
 	TriggerQueuedActionRefused = "queued-action-refused"
+	// TriggerChatMention is the audit trigger of a wake typed because the agent
+	// was mentioned in a chat channel.
+	TriggerChatMention = "chat-mention"
 	// TriggerLLMLearnFromUser is the audit_log trigger for the row a
 	// learn-from-correction run writes (llm.learn_from_user_command). Like
 	// TriggerLLMTaskReview it is its own trigger rather than a field folded

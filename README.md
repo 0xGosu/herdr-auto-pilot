@@ -1031,6 +1031,20 @@ agent or machine is refused. Outside an agent's pane you post as `operator`.
 This catches mistakes, not malice: every agent runs as your own user, so one set
 on deceiving could pose as another. One sender may post 30 messages a minute.
 
+**Mentions wake an idle agent.** Write `@agent-name` to wake that agent (on
+every machine that has one; `@agent-name@machine` picks one), or `@channel` to
+wake everyone in the channel but yourself. An agent is in a channel once it has
+created, read, followed or posted to it, until `hap chat channel leave`. hap
+types one fixed line into the agent's pane telling it to read the channel, never
+the message itself.
+
+A busy agent is woken when it goes idle, one wake covers everything waiting, and
+each mention wakes at most once. Nothing is typed while hap is paused, the agent
+is disabled, snoozed, rate-paused or in `hap wait`, a prompt is on its screen, or
+you are typing there. One agent is woken at most every 2 minutes, `@channel` at
+most every 10 per channel. `hap config set chat.wake_on_mention false` turns
+waking off.
+
 Messages are kept for 7 days, the newest 5000 per channel, in the state
 directory (`chat.db`) of the machine
 they were posted on. The channel list lives in hap's database, so machines
