@@ -893,6 +893,46 @@ func (f *failingStore) HasPendingLLMConsult(ctx context.Context, agentID string)
 	return f.StorePort.HasPendingLLMConsult(ctx, agentID)
 }
 
+// The machine-to-machine chat (ports.ChatPeerStore); without these it is silently
+// off for every harness test.
+var _ ports.ChatPeerStore = (*failingStore)(nil)
+
+func (f *failingStore) ListNodes(ctx context.Context) ([]domain.NodeInfo, error) {
+	return f.StorePort.(ports.ChatPeerStore).ListNodes(ctx)
+}
+
+func (f *failingStore) PutChatSignal(ctx context.Context, to, payload string, at time.Time) error {
+	return f.StorePort.(ports.ChatPeerStore).PutChatSignal(ctx, to, payload, at)
+}
+
+func (f *failingStore) ClearChatSignals(ctx context.Context, to string) error {
+	return f.StorePort.(ports.ChatPeerStore).ClearChatSignals(ctx, to)
+}
+
+func (f *failingStore) ChatSignals(ctx context.Context) (map[string]string, error) {
+	return f.StorePort.(ports.ChatPeerStore).ChatSignals(ctx)
+}
+
+func (f *failingStore) HoldChat(ctx context.Context, to string, m domain.ChatMessage, at time.Time) error {
+	return f.StorePort.(ports.ChatPeerStore).HoldChat(ctx, to, m, at)
+}
+
+func (f *failingStore) HeldChat(ctx context.Context, limit int) ([]domain.ChatMessage, error) {
+	return f.StorePort.(ports.ChatPeerStore).HeldChat(ctx, limit)
+}
+
+func (f *failingStore) TakeHeldChat(ctx context.Context, id string) error {
+	return f.StorePort.(ports.ChatPeerStore).TakeHeldChat(ctx, id)
+}
+
+func (f *failingStore) DropHeldChat(ctx context.Context, to, id string) error {
+	return f.StorePort.(ports.ChatPeerStore).DropHeldChat(ctx, to, id)
+}
+
+func (f *failingStore) ExpireHeldChat(ctx context.Context, cutoff time.Time) (int64, error) {
+	return f.StorePort.(ports.ChatPeerStore).ExpireHeldChat(ctx, cutoff)
+}
+
 func (f *failingStore) PendingEscalationExcerpts(ctx context.Context, agentID, agentType string, resolvedSince time.Time) ([]domain.PendingEscalation, error) {
 	f.mu.Lock()
 	fail := f.failDedup

@@ -1,4 +1,4 @@
-- Added `hap chat` between machines that share a remote database (`database.engine` libsql or turso): messages
+- Added `hap chat` between machines that share a remote database (`database.engine` libsql; turso is untried): messages
   go straight from machine to machine, encrypted, and `hap status` shows who is connected
 - Added `chat.offline_hold_days` (default 7): a message for a machine that is away also waits in the shared
   database that long; 0 keeps message text out of the database

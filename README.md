@@ -1054,8 +1054,9 @@ directory (`chat.db`) of the machine that sent them and of every machine that re
 
 Machines find each other through the database they share, so this needs a remote
 one first. Point every machine at the same
-[libsql server](#any-libsql-server-engine--libsql) (Turso Cloud works as well),
-then turn chat on on each:
+[libsql server](#any-libsql-server-engine--libsql) (Turso Cloud is one), then turn
+chat on on each. The `turso` engine shares a database too, but chat between
+machines has not been tried live on it.
 
 ```bash
 hap config set database.libsql_url libsql://<db>.<provider>
