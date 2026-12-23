@@ -40,6 +40,7 @@ type Server struct {
 	index   uint64
 
 	down     atomic.Bool
+	failIn   atomic.Int64
 	noIndex  atomic.Bool
 	pipeline atomic.Int64
 }
@@ -57,6 +58,10 @@ func New(path string) (*Server, error) {
 
 // SetDown makes every pipeline fail as an unreachable server would.
 func (s *Server) SetDown(down bool) { s.down.Store(down) }
+
+// FailAfter answers n more pipelines and then goes down, as a server lost in
+// the middle of a long sync does. SetDown(false) brings it back.
+func (s *Server) FailAfter(n int64) { s.failIn.Store(n) }
 
 // SetReportIndex false makes results carry no replication index, as the
 // protocol allows.
@@ -105,6 +110,9 @@ func (s *Server) Pipeline(ctx context.Context, _ string, req libsql.PipelineRequ
 		return libsql.PipelineResponse{}, errUnreachable
 	}
 	s.pipeline.Add(1)
+	if s.failIn.Load() > 0 && s.failIn.Add(-1) == 0 {
+		defer s.down.Store(true)
+	}
 	var conn *sql.Conn
 	if req.Baton != nil {
 		s.mu.Lock()

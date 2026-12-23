@@ -84,7 +84,7 @@ func TestImportLegacyRemapsEveryCrossReference(t *testing.T) {
 	must(err)
 	defer dst.Close()
 	marker := filepath.Join(dstDir, "imported")
-	must(ImportLegacy(ctx, legacyPath, marker, dst))
+	must(ImportLegacy(ctx, dst, LegacyImport{Path: legacyPath, MarkerPath: marker}))
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("marker not written: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestImportLegacyRemapsEveryCrossReference(t *testing.T) {
 	// Idempotent: the marker makes a second call a no-op even with new rows.
 	var before int
 	_ = dst.db.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&before)
-	must(ImportLegacy(ctx, legacyPath, marker, dst))
+	must(ImportLegacy(ctx, dst, LegacyImport{Path: legacyPath, MarkerPath: marker}))
 	var after int
 	_ = dst.db.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&after)
 	if after != before {
@@ -179,7 +179,8 @@ func TestImportLegacyWithoutALegacyFileIsANoop(t *testing.T) {
 	s, _ := openTestStore(t)
 	dir := t.TempDir()
 	dst := &Store{db: s.db, self: s.self, ids: NewTimeOrderedIDs(1, nil)}
-	if err := ImportLegacy(context.Background(), filepath.Join(dir, "missing.db"), filepath.Join(dir, "marker"), dst); err != nil {
+	if err := ImportLegacy(context.Background(), dst,
+		LegacyImport{Path: filepath.Join(dir, "missing.db"), MarkerPath: filepath.Join(dir, "marker")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "marker")); err == nil {
@@ -229,7 +230,7 @@ func TestImportRunsOnceEvenWithoutTheMarkerFile(t *testing.T) {
 		}
 		return len(log)
 	}
-	if err := ImportLegacy(ctx, legacyPath, marker, dst); err != nil {
+	if err := ImportLegacy(ctx, dst, LegacyImport{Path: legacyPath, MarkerPath: marker}); err != nil {
 		t.Fatal(err)
 	}
 	if count() != 1 {
@@ -238,7 +239,7 @@ func TestImportRunsOnceEvenWithoutTheMarkerFile(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	if err := ImportLegacy(ctx, legacyPath, marker, dst); err != nil {
+	if err := ImportLegacy(ctx, dst, LegacyImport{Path: legacyPath, MarkerPath: marker}); err != nil {
 		t.Fatalf("second import must be a no-op, got %v", err)
 	}
 	if count() != 1 {

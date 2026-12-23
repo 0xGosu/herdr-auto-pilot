@@ -74,6 +74,7 @@ var nodeScopeExemptions = map[string]string{
 	"LLMDecisionByRequest#1":         "by request_id",
 	"deleteSignatureCascade#2":       "forgetting a shared rule clears EVERY node's retry counter for it",
 	"AgentActionByID#1":              "by id: the surface that queued an action on any node polls it",
+	"ReadLegacyState#1":              "the local sqlite file, which is one machine's: an import takes all of it",
 	"FinishAgentAction#1":            "by id, guarded on the daemon's own running claim",
 	"ReleaseAgentAction#1":           "by id, guarded on the daemon's own running claim",
 	"MarkAgentActionSideEffect#1":    "by id, the daemon's own claim",

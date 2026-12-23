@@ -193,6 +193,16 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - `store.importer.copyAll` is the ONE copier between engines. `migrateNodeScoped` / `migrateExplicitID` mirror
   `nodescope_test.go` (`TestMigrateScopeListsMatchTheGuard`); every table is copied or listed in
   `migrateNotCopied`. Source node selects, destination node stamps.
+- A copy INTO a shared store finds rows already there by CONTENT (`importIdentity`: columns nothing rewrites),
+  never by id, and derives new ids from the rows (`store.importIDs`), not the clock, so old kill events and
+  decisions stay older than the fleet's. libsql imports go
+  through the REPLICA (`importIntoReplica`, `migrateIntoReplica`), never straight to the server — sqld kills a
+  transaction at ~5s (`TRANSACTION_TIMEOUT`). `legacy_imports` stays the last row copied, so the server having
+  it means it has everything. A repeat of a RECORDED copy is a top-up (`importer.since`): a row missing over
+  there was deleted there. Imported rules are restamped with their own time (`ImportRows`, which also exempts them from the clock floor while the upload waits), or they beat a
+  peer's newer unpushed edit. A rule the fleet deleted is left out WITH its decisions (`DeletedRules`), except
+  under `--force`. **Test trap:** hranafake has no such limit and no size limit; run
+  `TestLiveImportOnAScratchServer` against a disposable sqld (`HAP_LIBSQL_SCRATCH_URL`).
 - libsql replica (`internal/store/libsqlreplica`): never a TEMP table in server SQL (sqld refuses it — add
   such shapes to `hranafake.sqldRefuses`; run `TestLiveSyncStatementShapes` after changing sync SQL); a
   replay never uses INSERT OR REPLACE; tables prefixed `hap_` stay local; push-wins columns are covered by

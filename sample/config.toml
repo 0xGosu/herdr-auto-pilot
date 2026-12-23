@@ -837,7 +837,7 @@ claude_typed_input = false        # TYPE what a claude agent would otherwise get
 #                                         # Applies to turso AND libsql alike (formerly
 #                                         # `turso_sync_paused`, which still loads). `hap migrate`
 #                                         # honours it: turso skips the pull/push around the copy,
-#                                         # libsql refuses (its copy runs on the server itself).
+#                                         # libsql refuses (it must read the server first).
 #                                         # While paused this node sees none of the fleet's
 #                                         # escalations and the fleet sees none of its own; `hap
 #                                         # status` reports the sync as PAUSED, never as failing.
@@ -852,8 +852,9 @@ claude_typed_input = false        # TYPE what a claude agent would otherwise get
 # speak Turso's sync protocol (a plain sqld answers 404 to it). Like turso it
 # keeps a LOCAL replica that the daemon serves from, pulling other nodes' writes
 # and pushing its own in the background, so a far or unreachable server does not
-# stall the herd. Nothing is imported automatically: bring a local history over
-# with `hap migrate --to libsql` (daemon stopped).
+# stall the herd. The first start imports this machine's local sqlite history into
+# it, once; move the state dir's herd-auto-prompter.db away first if you do not
+# want that shared.
 # [database]
 # engine = "libsql"
 # libsql_url = "libsql://<db>.<provider>"  # or https://…, or http://host:8080 for a private sqld

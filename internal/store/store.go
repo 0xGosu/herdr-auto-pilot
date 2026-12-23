@@ -839,7 +839,15 @@ func (s *Store) ClearLearnedData(ctx context.Context) error {
 				return err
 			}
 		}
-		return nil
+		if !s.engine.Shared() {
+			return nil
+		}
+		// A shared store with no history for this node and no record of an
+		// import looks exactly like a machine that has just joined, and the
+		// next start would bring the erased rows back from the local file.
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO legacy_imports (node_id, legacy_path, imported_at)
+			VALUES (?, '(cleared)', ?)`, s.self, unix(time.Now()))
+		return err
 	})
 }
 

@@ -19,6 +19,21 @@ const (
 	// becomes one statement in a single pipeline, so the bound is on the
 	// request size and on how long the server's write lock is held.
 	pushBatch = 200
+	// pushBytes is about how much row data one push transaction carries. Rows
+	// run from a hundred bytes to a pane excerpt or a whole task list, and a
+	// push sends each value more than once and reads it back, all inside one
+	// request timeout: a batch too big for the link fails the same way on every
+	// retry, and nothing behind it is ever sent. A single larger row still goes,
+	// alone.
+	pushBytes = 512 << 10
+	// pushProgressEvery is how many batches of one drain pass between progress
+	// lines: an ordinary push is one batch and says nothing, an imported
+	// history is hundreds.
+	pushProgressEvery = 50
+	// pushBudget is how long one Push keeps sending. It holds the sync
+	// lock throughout, so a backlog that takes minutes is sent in slices: the
+	// daemon pulls, honours a pause and refreshes its counters in between.
+	pushBudget = 10 * time.Second
 	// pullBatch is how many change-log entries one pull round reads.
 	pullBatch = 1000
 	// maxPullRounds bounds one Pull, so a node catching up on a large backlog
@@ -59,7 +74,8 @@ func (d *DB) Push() error {
 		}
 		d.exec.NoteChanged()
 	}
-	sent, err := d.pushAll(ctx, r, tables)
+	sent, more, err := d.pushAll(ctx, r, tables, time.Now().Add(d.pushBudget))
+	d.backlog.Store(more)
 	if err != nil {
 		return err
 	}
@@ -74,24 +90,43 @@ func (d *DB) Push() error {
 	return nil
 }
 
-// pushAll drains the outbox batch by batch. Caller holds syncMu.
-func (d *DB) pushAll(ctx context.Context, r *libsql.DB, tables map[string]*table) (int, error) {
-	total := 0
-	for {
-		n, err := d.pushOnce(ctx, r, tables)
-		total += n
-		if err != nil || n < pushBatch {
-			return total, err
+// Backlog reports that the last Push used up its budget with changes still to
+// send (ports.PushBacklogPort), so another one is due at once.
+func (d *DB) Backlog() bool { return d.backlog.Load() }
+
+// pushAll drains the outbox batch by batch, stopping after the batch that
+// passes until (zero = never). more reports that it stopped early. Caller holds
+// syncMu.
+func (d *DB) pushAll(ctx context.Context, r *libsql.DB, tables map[string]*table, until time.Time) (sent int, more bool, err error) {
+	if err := d.liftImported(ctx, r); err != nil {
+		return 0, false, err
+	}
+	for batch := 1; ; batch++ {
+		n, more, err := d.pushOnce(ctx, r, tables)
+		sent += n
+		if err != nil {
+			return sent, false, err
+		}
+		if !more {
+			return sent, false, d.importPushed(ctx)
+		}
+		if batch%pushProgressEvery == 0 {
+			if left, err := d.Pending(ctx); err == nil {
+				slog.Info("libsql: uploading a large backlog of local changes", "sent", sent, "left", left)
+			}
+		}
+		if !until.IsZero() && !time.Now().Before(until) {
+			return sent, true, nil
 		}
 	}
 }
 
-// pushOnce replays up to pushBatch outbox entries in one server transaction
-// (pushItems), merges back what the server kept, and drops the entries.
-func (d *DB) pushOnce(ctx context.Context, r *libsql.DB, tables map[string]*table) (int, error) {
+// pushOnce replays up to pushBatch outbox entries, or about pushBytes of rows,
+// in one server transaction (pushItems), merges back what the server kept, and
+// drops the entries. more reports that entries may remain.
+func (d *DB) pushOnce(ctx context.Context, r *libsql.DB, tables map[string]*table) (n int, more bool, err error) {
 	var (
 		maxSeq int64
-		n      int
 		items  []pushItem
 		seen   = map[string]bool{}
 	)
@@ -108,7 +143,7 @@ func (d *DB) pushOnce(ctx context.Context, r *libsql.DB, tables map[string]*tabl
 	}
 	floor, _, err := d.state(ctx, d.raw, stateFloor)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// Read the entries, the rows and their clocks in ONE local transaction,
 	// so the images pushed together are a consistent state (two rows swapping
@@ -120,6 +155,8 @@ func (d *DB) pushOnce(ctx context.Context, r *libsql.DB, tables map[string]*tabl
 			return err
 		}
 		type entry struct {
+			seq int64
+			at  int // its position in the window
 			t   *table
 			pk  string
 			key []any
@@ -150,17 +187,24 @@ func (d *DB) pushOnce(ctx context.Context, r *libsql.DB, tables map[string]*tabl
 				continue
 			}
 			seen[ck] = true
-			entries = append(entries, entry{t, pk, key})
+			entries = append(entries, entry{seq, n - 1, t, pk, key})
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return err
 		}
+		more = n == pushBatch
+		size := 0
 		for _, e := range entries {
 			row, err := readRow(ctx, tx, e.t, e.key)
 			if err != nil {
 				return err
+			}
+			if size += rowBytes(row); size > pushBytes && len(items) > 0 {
+				// The rest waits for the next batch, this entry included.
+				maxSeq, n, more = e.seq-1, e.at, true
+				return nil
 			}
 			c, err := localClocks(ctx, tx, e.t.name, e.pk)
 			if err != nil {
@@ -171,21 +215,37 @@ func (d *DB) pushOnce(ctx context.Context, r *libsql.DB, tables map[string]*tabl
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("libsql: read the outbox: %w", err)
+		return 0, false, fmt.Errorf("libsql: read the outbox: %w", err)
 	}
 	if n == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err := d.pushItems(ctx, r, items, floor); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if _, err := d.raw.ExecContext(ctx, `DELETE FROM hap_outbox WHERE seq <= ?`+strings.Replace(notHeld, "WHERE", "AND", 1),
 		append([]any{maxSeq}, heldArgs...)...); err != nil {
 		// The server has the rows; the next push replays them again, which
 		// the clock comparison makes harmless.
-		return 0, fmt.Errorf("libsql: clear the pushed outbox: %w", err)
+		return 0, false, fmt.Errorf("libsql: clear the pushed outbox: %w", err)
 	}
-	return n, nil
+	return n, more, nil
+}
+
+// rowBytes is about how much a row weighs on the wire.
+func rowBytes(row []any) int {
+	n := 0
+	for _, v := range row {
+		switch v := v.(type) {
+		case string:
+			n += len(v)
+		case []byte:
+			n += len(v)
+		default:
+			n += 8
+		}
+	}
+	return n
 }
 
 // pushedKey is one key a push replays.
@@ -250,6 +310,18 @@ func (d *DB) tagged(stmts []libsql.Statement, keys []pushedKey) []libsql.Stateme
 // Pull applies the other nodes' changes since this node's cursor. changed is
 // true when any row was applied — the daemon re-reads its rules on it.
 func (d *DB) Pull() (changed bool, err error) {
+	changed, err = d.pull()
+	if err != nil {
+		return changed, err // a caller that got an error acts on nothing else
+	}
+	return d.carried.Swap(false) || changed, nil
+}
+
+// CarryChange makes the next Pull report a change: rows arrived by a pull whose
+// caller had nobody to tell.
+func (d *DB) CarryChange() { d.carried.Store(true) }
+
+func (d *DB) pull() (changed bool, err error) {
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
 	ctx := context.Background()
@@ -409,7 +481,7 @@ func (d *DB) pullOnce(ctx context.Context, r *libsql.DB, tables map[string]*tabl
 		}
 	}
 	n := 0
-	err = d.applyTx(ctx, func(tx *sql.Tx, pending map[string]bool) error {
+	err = d.applyTx(ctx, func(tx *sql.Tx, pending pendingFunc) error {
 		acts := make([]mergeAct, 0, len(keys))
 		for i, k := range keys {
 			a, err := planMerge(ctx, tx, k.t, k.key, serverRowOf(fetched[2*i], fetched[2*i+1]), floor, false, pending)
@@ -520,7 +592,7 @@ func (d *DB) Bootstrap(ctx context.Context) error {
 // server's rows exactly or every later change-log key misses. Caller holds
 // syncMu.
 func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table) error {
-	if _, err := d.pushAll(ctx, r, tables); err != nil {
+	if _, _, err := d.pushAll(ctx, r, tables, time.Time{}); err != nil {
 		slog.Warn("libsql: pushing before the re-seed failed; the unpushed rows are kept", "error", err)
 	}
 	// The cursor is never set below pruned_through: retention can empty the
@@ -600,7 +672,7 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 	// MERGED by its clocks, exactly as a pull merges one: a later local edit
 	// survives, and a row the server no longer has goes unless the replica
 	// edited it after the server's delete.
-	err = d.applyTx(ctx, func(tx *sql.Tx, pending map[string]bool) error {
+	err = d.applyTx(ctx, func(tx *sql.Tx, pending pendingFunc) error {
 		var acts []mergeAct
 		onServer := map[string]bool{}
 		for _, p := range pages {
@@ -761,6 +833,192 @@ func (d *DB) pruneLocalClocks(ctx context.Context) error {
 	return err
 }
 
+// ruleTables are the fleet-wide tables keyed by content, where an imported row
+// and another node's can be the same row. Every other imported key is this
+// node's alone.
+var ruleTables = []string{"signatures", "signature_embeddings", "signature_snapshots"}
+
+const (
+	// importAge is the oldest an imported rule's stamp is made. A stamp the server
+	// has pruned past reads as older than anything, and its row is refused.
+	importAge = ChangelogRetention - 24*time.Hour
+	// liftAge is how old an imported row's stamp may get while it waits to be
+	// pushed: short of the retention by enough for a prune to run between the
+	// check and the push, and for clocks that disagree.
+	liftAge = ChangelogRetention - 12*time.Hour
+)
+
+// importClocks are the clock values importAge and liftAge stand for now, on the
+// server's time (off being how far that is from this machine's). Both stay above
+// the server's floor: a peer whose clock runs ahead prunes earlier than it
+// should, and the floor it leaves never comes back down.
+func (d *DB) importClocks(ctx context.Context) (oldest, lift, off int64, err error) {
+	if err := d.raw.QueryRowContext(ctx, `SELECT COALESCE((SELECT off FROM hap_hlc), 0)`).Scan(&off); err != nil {
+		return 0, 0, 0, fmt.Errorf("libsql: read the clock offset: %w", err)
+	}
+	floor, _, err := d.state(ctx, d.raw, stateFloor)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	at := func(age time.Duration) int64 { return (d.now().Add(-age).UnixMilli() + off) * 65536 }
+	margin := int64(time.Hour/time.Millisecond) * 65536
+	return max(at(importAge), floor+margin), max(at(liftAge), floor+1), off, nil
+}
+
+// ImportRows runs fn, which writes another database's history into the replica,
+// and records which rows it wrote: they alone are exempt from being too old to
+// push (liftImported).
+//
+// With backdate, rules are restamped with the time they were last changed. The
+// capture triggers stamped them "now", which would beat an edit another node
+// made before the import and has not pushed yet. A rule's embedding and snapshot
+// take the rule's own time, or the three could meet different fates.
+func (d *DB) ImportRows(ctx context.Context, backdate bool, fn func() error) error {
+	var before int64
+	if err := d.raw.QueryRowContext(ctx, `SELECT v FROM hap_hlc`).Scan(&before); err != nil {
+		return fmt.Errorf("libsql: read the clock: %w", err)
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	oldest, _, off, err := d.importClocks(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := d.raw.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO hap_imported (tbl, pk) SELECT tbl, pk FROM hap_clock
+		WHERE hlc > ? AND col = '' AND alive = 1 AND pushed = 0 AND node = ?`, before, d.nodeID); err != nil {
+		return fmt.Errorf("libsql: record the imported rows: %w", err)
+	}
+	for _, t := range ruleTables {
+		if !backdate {
+			break
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE hap_clock SET hlc = MIN(hlc, MAX((r.updated_at + ?) * 65536, ?))
+			FROM signatures r WHERE hap_clock.tbl = ? AND hap_clock.pk = json_array(r.signature) AND hap_clock.col = ''
+				AND hap_clock.hlc > ? AND hap_clock.alive = 1 AND hap_clock.pushed = 0 AND hap_clock.node = ?`,
+			off, oldest, t, before, d.nodeID); err != nil {
+			return fmt.Errorf("libsql: backdate imported %s: %w", t, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// liftImported keeps imported rows above the server's clock floor for as long as
+// the server is away or sync is paused. Below it they would be refused, and then
+// deleted here to match, with the import on record as complete.
+//
+// A rule the server has meanwhile got, or deleted, is left to lose: the other
+// node's edit is the later one. Any other edit that old loses too, by design —
+// only an import has nobody to notice what became of it.
+func (d *DB) liftImported(ctx context.Context, r *libsql.DB) error {
+	var waiting bool
+	if err := d.raw.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM hap_imported)`).Scan(&waiting); err != nil || !waiting {
+		return err
+	}
+	target, limit, _, err := d.importClocks(ctx)
+	if err != nil {
+		return err
+	}
+	const overdue = ` FROM hap_clock WHERE hlc < ? AND col = '' AND alive = 1 AND pushed = 0 AND node = ?
+		AND EXISTS (SELECT 1 FROM hap_imported i WHERE i.tbl = hap_clock.tbl AND i.pk = hap_clock.pk)`
+	if err := d.raw.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+overdue+`)`, limit, d.nodeID).Scan(&waiting); err != nil || !waiting {
+		return err
+	}
+	var stmts []libsql.Statement
+	for _, t := range ruleTables {
+		stmts = append(stmts,
+			libsql.Statement{SQL: `SELECT json_array(signature) FROM ` + t},
+			libsql.Statement{SQL: `SELECT pk FROM hap_clock WHERE tbl = ? AND col = '' AND alive = 0`, Args: []any{t}})
+	}
+	res, err := r.Batch(ctx, stmts)
+	if err != nil {
+		return fmt.Errorf("libsql: read the server's rules: %w", err)
+	}
+	tx, err := d.raw.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, rs := range res {
+		for _, row := range rs.Rows {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM hap_imported WHERE tbl = ? AND pk = ?`, ruleTables[i/2], row[0]); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE hap_clock SET hlc = ? WHERE rowid IN (SELECT rowid`+overdue+`)`,
+		target, limit, d.nodeID); err != nil {
+		return fmt.Errorf("libsql: keep imported rows current: %w", err)
+	}
+	return tx.Commit()
+}
+
+// importPushed forgets the imported keys once nothing is left to push.
+func (d *DB) importPushed(ctx context.Context) error {
+	var done bool
+	if err := d.raw.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM hap_imported)
+		AND NOT EXISTS (SELECT 1 FROM hap_outbox)`).Scan(&done); err != nil || !done {
+		return err
+	}
+	_, err := d.raw.ExecContext(ctx, `DELETE FROM hap_imported WHERE NOT EXISTS (SELECT 1 FROM hap_outbox)`)
+	return err
+}
+
+// DeletedRules says when (Unix ms) each deleted rule was deleted, by any node,
+// back to importAge: an older deletion no longer beats an imported rule. It
+// asks the server, because seeding a replica copies the rows there are and says
+// nothing of the ones there were, and adds what this node deleted and has not
+// pushed.
+func (d *DB) DeletedRules(ctx context.Context) (map[string]int64, error) {
+	oldest, _, off, err := d.importClocks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r, _, err := d.remoteDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	const q = `SELECT pk, hlc FROM hap_clock WHERE tbl = 'signatures' AND col = '' AND alive = 0 AND hlc >= ?`
+	res, err := r.Batch(ctx, []libsql.Statement{{SQL: q, Args: []any{oldest}}})
+	if err != nil {
+		return nil, fmt.Errorf("libsql: read the deleted rules: %w", err)
+	}
+	out := map[string]int64{}
+	note := func(pk string, hlc int64) {
+		key, err := decodeKey(pk)
+		if err != nil || len(key) != 1 {
+			return
+		}
+		if sig, ok := key[0].(string); ok {
+			out[sig] = max(out[sig], hlc/65536-off)
+		}
+	}
+	for _, row := range res[0].Rows {
+		pk, _ := row[0].(string)
+		hlc, _ := row[1].(int64)
+		note(pk, hlc)
+	}
+	rows, err := d.raw.QueryContext(ctx, q, oldest)
+	if err != nil {
+		return nil, fmt.Errorf("libsql: read the deleted rules: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pk string
+		var hlc int64
+		if err := rows.Scan(&pk, &hlc); err != nil {
+			return nil, err
+		}
+		note(pk, hlc)
+	}
+	return out, rows.Err()
+}
+
 // PruneChangelog deletes the change-log entries every live replica has read,
 // and every entry older than ChangelogRetention whoever has read it — the
 // bound on the log's size, whatever the fleet does. It records how far it
@@ -794,10 +1052,16 @@ func (d *DB) readTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return fn(tx)
 }
 
+// pendingFunc reports whether a key still has unpushed changes. It is asked of
+// the outbox per key, and only for a row that collides on a UNIQUE value:
+// reading every pending key up front made each batch of a long upload pay for
+// the whole backlog, under the replica's write lock.
+type pendingFunc func(tbl string, key []any) (bool, error)
+
 // applyTx runs fn in a local transaction with capture SUPPRESSED, handing it
-// the keys that still have unpushed changes (read inside the transaction, so
-// no local write can slip between the check and the apply).
-func (d *DB) applyTx(ctx context.Context, fn func(tx *sql.Tx, pending map[string]bool) error) error {
+// which keys still have unpushed changes (read inside the transaction, so no
+// local write can slip between the check and the apply).
+func (d *DB) applyTx(ctx context.Context, fn func(tx *sql.Tx, pending pendingFunc) error) error {
 	tx, err := d.raw.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -806,27 +1070,15 @@ func (d *DB) applyTx(ctx context.Context, fn func(tx *sql.Tx, pending map[string
 	if _, err := tx.ExecContext(ctx, `INSERT INTO hap_sync_applying (x) VALUES (1)`); err != nil {
 		return err
 	}
-	pending := map[string]bool{}
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT tbl, pk FROM hap_outbox`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var tbl, pk string
-		if err := rows.Scan(&tbl, &pk); err != nil {
-			rows.Close()
-			return err
+	if err := fn(tx, func(tbl string, key []any) (bool, error) {
+		pk, err := localKeyText(ctx, tx, key)
+		if err != nil {
+			return false, err
 		}
-		if k, err := decodeKey(pk); err == nil {
-			pending[canonKey(tbl, k)] = true
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if err := fn(tx, pending); err != nil {
+		var has bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM hap_outbox WHERE tbl = ? AND pk = ?)`, tbl, pk).Scan(&has)
+		return has, err
+	}); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM hap_sync_applying`); err != nil {
@@ -1036,7 +1288,7 @@ func conflictDeletes(t *table, cols []string, row []any) []conflict {
 // columns only this build has keep their values. It declines (false) when a
 // conflicting local row has an unpushed change: that change is pushed next
 // and the server settles the conflict.
-func applyRow(ctx context.Context, tx *sql.Tx, t *table, cols []string, row []any, pending map[string]bool) (bool, error) {
+func applyRow(ctx context.Context, tx *sql.Tx, t *table, cols []string, row []any, pending pendingFunc) (bool, error) {
 	if blocked, err := blockedByPending(ctx, tx, t, cols, row, pending); err != nil || blocked {
 		return false, err
 	}
@@ -1055,7 +1307,7 @@ func applyRow(ctx context.Context, tx *sql.Tx, t *table, cols []string, row []an
 // one of row's UNIQUE values. Such a row is never parked or deleted by an
 // apply, so the answer is the same before and after any parking — which is
 // what lets preparePulled decide it before parking anything.
-func blockedByPending(ctx context.Context, tx *sql.Tx, t *table, cols []string, row []any, pending map[string]bool) (bool, error) {
+func blockedByPending(ctx context.Context, tx *sql.Tx, t *table, cols []string, row []any, pending pendingFunc) (bool, error) {
 	for _, c := range conflictDeletes(t, cols, row) {
 		sel := strings.Replace(c.sql, `DELETE FROM`, `SELECT `+identList(t.pk)+` FROM`, 1)
 		keys, err := queryKeys(ctx, tx, sel, c.args...)
@@ -1063,7 +1315,9 @@ func blockedByPending(ctx context.Context, tx *sql.Tx, t *table, cols []string, 
 			return false, fmt.Errorf("apply %s: %w", t.name, err)
 		}
 		for _, k := range keys {
-			if pending[canonKey(t.name, k)] {
+			if has, err := pending(t.name, k); err != nil {
+				return false, err
+			} else if has {
 				return true, nil
 			}
 		}
@@ -1083,7 +1337,7 @@ type pulledRow struct {
 // them; a row whose UNIQUE value is held by another row with an unpushed
 // local change is left out untouched (parking it and then declining would strand the park
 // suffix in the replica).
-func preparePulled(ctx context.Context, tx *sql.Tx, rows []pulledRow, pending map[string]bool) ([]pulledRow, error) {
+func preparePulled(ctx context.Context, tx *sql.Tx, rows []pulledRow, pending pendingFunc) ([]pulledRow, error) {
 	var out []pulledRow
 	for _, r := range rows {
 		blocked, err := blockedByPending(ctx, tx, r.t, r.cols, r.row, pending)

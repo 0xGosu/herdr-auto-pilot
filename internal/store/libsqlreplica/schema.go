@@ -30,6 +30,8 @@ var localDDL = []string{
 	// The row is written and deleted within that one transaction, so no other
 	// connection ever observes it.
 	`CREATE TABLE IF NOT EXISTS hap_sync_applying (x INTEGER)`,
+	// The keys an import wrote, until all of them are pushed (ImportRows).
+	`CREATE TABLE IF NOT EXISTS hap_imported (tbl TEXT NOT NULL, pk TEXT NOT NULL, PRIMARY KEY (tbl, pk)) WITHOUT ROWID`,
 }
 
 func init() { localDDL = append(localDDL, clockDDL...) }

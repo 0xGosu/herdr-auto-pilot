@@ -95,7 +95,7 @@ type mergeAct struct {
 // the server knows of. force takes the server's row whole (a push the server
 // refused outright). Missing clocks read as the floor.
 func planMerge(ctx context.Context, tx *sql.Tx, t *table, key []any, srv serverRow, floor int64, force bool,
-	pending map[string]bool) (mergeAct, error) {
+	pending pendingFunc) (mergeAct, error) {
 	a := mergeAct{t: t, key: key, srv: srv, force: force}
 	pk, err := localKeyText(ctx, tx, key)
 	if err != nil {
@@ -166,7 +166,7 @@ func sameValue(a, b any) bool {
 // the replica knows which edits it now holds. A row blocked by an unpushed
 // local change on one of its UNIQUE values is left, clocks and all. It
 // returns how many rows changed.
-func applyMerges(ctx context.Context, tx *sql.Tx, acts []mergeAct, pending map[string]bool) (int, error) {
+func applyMerges(ctx context.Context, tx *sql.Tx, acts []mergeAct, pending pendingFunc) (int, error) {
 	n := 0
 	var upserts []pulledRow
 	for _, a := range acts {
@@ -478,7 +478,7 @@ func (d *DB) pushItems(ctx context.Context, r *libsql.DB, items []pushItem, floo
 
 // mergeBack merges the server's rows for pushed keys into the replica.
 func (d *DB) mergeBack(ctx context.Context, items []pushItem, srv []serverRow, floor int64, force bool) error {
-	return d.applyTx(ctx, func(tx *sql.Tx, pending map[string]bool) error {
+	return d.applyTx(ctx, func(tx *sql.Tx, pending pendingFunc) error {
 		// What this push carried is no longer "changed here" — but only the
 		// stamps it read: a column edited again while the push was in flight
 		// has a new stamp and stays unpushed.
