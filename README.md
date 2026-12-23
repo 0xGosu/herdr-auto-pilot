@@ -1069,7 +1069,7 @@ hap status                             # chat: server: connected (direct)
 With the default local database, chat stays on one machine; `hap status` says so.
 
 Messages then go **straight from machine to machine**, encrypted (WebRTC). The
-database only introduces the two, which takes up to about half a minute after
+database only introduces the two, which takes up to about a minute after
 both are up. A message for a machine that is away waits on yours and is sent
 when it returns. In case yours is off by then, a message unconfirmed for a
 minute is **also put in the shared database**, readable by anyone who can read

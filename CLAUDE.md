@@ -258,6 +258,9 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - `chatSettings` asks the PROCESS (`Options.FleetSync`) whether the database is shared, not the config: a new
   engine applies on restart. `chat.turn_*` is refused by `setChatTurn` without one (`config.ChatRemoteError`),
   but never by `Load` — a stored relay must not stop a switch back to sqlite.
+  Live proof, against a DISPOSABLE server only: `TestRealChatBetweenTwoMachines` (`HAP_LIBSQL_SCRATCH_URL`) and
+  `TestLiveServers` (`HAP_TEST_TURN_URL`/`_USERNAME`/`_PASSWORD`). Both ends share a host there: to prove NAT and
+  the relay, run the two daemons in containers on separate networks, with UDP dropped for the relay.
 
 ### agy
 herdr 0.9.5 reports agy's shell approval, question form and trust prompt `blocked`, its file prompts and

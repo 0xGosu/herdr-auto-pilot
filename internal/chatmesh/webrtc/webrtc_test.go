@@ -3,6 +3,7 @@ package webrtc
 import (
 	"context"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,31 @@ func TestStoppingWhileDescribing(t *testing.T) {
 	if err == nil {
 		conn.Close()
 		t.Skip("finished describing before it could be stopped")
+	}
+}
+
+// TestLiveServers proves the operator's own STUN and TURN servers:
+//
+//	HAP_TEST_TURN_URL=turn:host:3478 HAP_TEST_TURN_USERNAME=… HAP_TEST_TURN_PASSWORD=… \
+//		go test ./internal/chatmesh/webrtc -run Live -v
+func TestLiveServers(t *testing.T) {
+	url := os.Getenv("HAP_TEST_TURN_URL")
+	if url == "" {
+		t.Skip("HAP_TEST_TURN_URL not set")
+	}
+	for _, transport := range []string{"udp", "tcp"} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			a, b := connect(t, NewRelayOnly(), ports.PeerServers{TURN: url + "?transport=" + transport,
+				Username: os.Getenv("HAP_TEST_TURN_USERNAME"), Password: os.Getenv("HAP_TEST_TURN_PASSWORD")})
+			start := time.Now()
+			if err := a.Send([]byte("hi")); err != nil {
+				t.Fatal(err)
+			}
+			if got := wait(t, "frame", b.Recv()); string(got) != "hi" || a.Via() != "relay" {
+				t.Errorf("got %q via %q", got, a.Via())
+			}
+			t.Logf("relayed in %s", time.Since(start).Round(time.Millisecond))
+		})
 	}
 }
