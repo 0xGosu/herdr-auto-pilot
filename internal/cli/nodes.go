@@ -149,7 +149,7 @@ func nodesPrune(ctx context.Context, app *frontend.App, out io.Writer, args []st
 		}
 		fmt.Fprintf(out, "pruned %s (%s): %d roster rows, %d names, %d locations, %d other rows; %d escalation(s) dismissed",
 			label, n.Node.ID, c.Roster, c.Names, c.Locations,
-			c.Tombstones+c.RateRows+c.ErrorRetries+c.RosterMeta+c.Node, c.Escalations)
+			c.Tombstones+c.RateRows+c.ErrorRetries+c.RosterMeta+c.Chat+c.Node, c.Escalations)
 		if c.KeptDisabled > 0 {
 			fmt.Fprintf(out, "; kept %d disabled agent name(s)", c.KeptDisabled)
 		}

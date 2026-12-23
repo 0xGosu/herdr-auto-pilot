@@ -350,6 +350,80 @@ type ChatLog interface {
 	LastChannelWake(ctx context.Context, channel string) (time.Time, error)
 }
 
+// ChatOutbox is the half of the chat log that tracks what other machines have
+// not received yet (internal/chatlog).
+type ChatOutbox interface {
+	// Append stores a message that arrived; see ChatLog.
+	Append(ctx context.Context, m domain.ChatMessage) (int64, error)
+	// Address queues every message self posted since the last call for nodes.
+	Address(ctx context.Context, self string, nodes []string, now time.Time) error
+	// Undelivered returns the oldest messages node has not confirmed.
+	Undelivered(ctx context.Context, node string, limit int) ([]domain.ChatMessage, error)
+	// Overdue returns messages queued for node before cutoff and not yet held.
+	Overdue(ctx context.Context, node string, cutoff time.Time, limit int) ([]domain.ChatMessage, error)
+	// MarkHeld records that the message waits in the shared database.
+	MarkHeld(ctx context.Context, node string, seq int64) error
+	// Delivered settles a confirmed message, reporting whether it was held.
+	Delivered(ctx context.Context, node, id string) (held bool, err error)
+	// Waiting counts the unconfirmed messages per machine.
+	Waiting(ctx context.Context) (map[string]int, error)
+}
+
+// ChatPeerStore is the optional store capability the machine-to-machine chat
+// uses: the shared database introduces two machines to each other, and keeps
+// messages for one that is away.
+type ChatPeerStore interface {
+	ListNodes(ctx context.Context) ([]domain.NodeInfo, error)
+	// PutChatSignal replaces this node's one message to node `to`.
+	PutChatSignal(ctx context.Context, to, payload string, at time.Time) error
+	// ClearChatSignals deletes what this node wrote, to one node or ("") all.
+	ClearChatSignals(ctx context.Context, to string) error
+	// ChatSignals returns what other nodes wrote to this one, by sender.
+	ChatSignals(ctx context.Context) (map[string]string, error)
+
+	// HoldChat stores a message for a node that did not confirm it.
+	HoldChat(ctx context.Context, to string, m domain.ChatMessage, at time.Time) error
+	// HeldChat returns messages held for this node, oldest first. NodeID is the
+	// node that held it, whatever the row says.
+	HeldChat(ctx context.Context, limit int) ([]domain.ChatMessage, error)
+	// TakeHeldChat deletes a message held for this node, once it is stored.
+	TakeHeldChat(ctx context.Context, id string) error
+	// DropHeldChat deletes a message this node held for `to`.
+	DropHeldChat(ctx context.Context, to, id string) error
+	// ExpireHeldChat deletes what this node held before cutoff.
+	ExpireHeldChat(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+// PeerServers are the servers that help two machines connect.
+type PeerServers struct {
+	STUN []string
+	// TURN relays the traffic when no direct path exists; empty for none.
+	TURN               string
+	Username, Password string
+}
+
+// PeerTransport opens encrypted connections straight between two machines.
+// Each side's description has to be carried to the other by somebody else.
+type PeerTransport interface {
+	Offer(ctx context.Context, s PeerServers) (conn PeerConn, offer string, err error)
+	Answer(ctx context.Context, s PeerServers, offer string) (conn PeerConn, answer string, err error)
+}
+
+// PeerConn is one connection, usable once Opened is closed. Frames arrive whole
+// and in order. Closed is closed when it ends, for whatever reason, and it never
+// comes back.
+type PeerConn interface {
+	// Accept applies the other side's answer (the offering side only).
+	Accept(answer string) error
+	Opened() <-chan struct{}
+	Closed() <-chan struct{}
+	Recv() <-chan []byte
+	Send(frame []byte) error
+	Close()
+	// Via says how the two are connected: "direct" or "relay".
+	Via() string
+}
+
 // ChatChannelStore is the optional store capability behind the chat channel
 // list, which every machine sharing the store agrees on.
 type ChatChannelStore interface {

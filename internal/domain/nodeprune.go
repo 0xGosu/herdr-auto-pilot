@@ -45,6 +45,7 @@ type NodePruneCounts struct {
 	RateRows     int64 // agent_rate
 	ErrorRetries int64 // error_retries
 	RosterMeta   int64 // roster_meta (the publish stamp)
+	Chat         int64 // chat_signals and chat_held, to and from it
 	Node         int64 // the nodes row itself
 	// Escalations counts that node's pending escalations dismissed (the audit
 	// rows stay, as dismissed).
@@ -55,5 +56,5 @@ type NodePruneCounts struct {
 // update, not a deletion, so they are not counted).
 func (c NodePruneCounts) Rows() int64 {
 	return c.Roster + c.Tombstones + c.Locations + c.Names + c.RateRows +
-		c.ErrorRetries + c.RosterMeta + c.Node
+		c.ErrorRetries + c.RosterMeta + c.Chat + c.Node
 }

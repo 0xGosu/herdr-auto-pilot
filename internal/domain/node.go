@@ -17,6 +17,9 @@ type NodeInfo struct {
 	// WatchingUntil is set by a TUI on that node while it is open, so other
 	// nodes' daemons publish their roster faster for it.
 	WatchingUntil time.Time
+	// ChatEnabled is that machine's own chat.enabled: only such a node is sent
+	// chat messages.
+	ChatEnabled bool
 }
 
 // NodeHeartbeat is how often a daemon refreshes its nodes row.

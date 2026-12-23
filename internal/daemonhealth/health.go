@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -82,6 +83,8 @@ type Health struct {
 	// outside the directory they were started in. Absent when there are none
 	// (and on older daemons).
 	AgyWorkspace []AgyWorkspaceMismatch `json:"agy_workspace,omitempty"`
+	// Chat is `hap chat` between machines; nil while chat is off.
+	Chat *ChatHealth `json:"chat,omitempty"`
 }
 
 // AgyWorkspaceMismatch records one agy agent working outside its own
@@ -477,6 +480,55 @@ func (h Health) EmbedderDiagLines() []string {
 	}
 	if d.LastError != "" {
 		lines = append(lines, "last error: "+d.LastError)
+	}
+	return lines
+}
+
+// ChatHealth is the heartbeat's copy of the chat connections.
+type ChatHealth struct {
+	// Off is why other machines are not reached at all; empty when they are.
+	Off string `json:"off,omitempty"`
+	// Note is something to fix that does not stop chat.
+	Note  string     `json:"note,omitempty"`
+	Peers []ChatPeer `json:"peers,omitempty"`
+}
+
+// ChatPeer is one other machine with chat on.
+type ChatPeer struct {
+	Machine string `json:"machine"`
+	State   string `json:"state"`
+	Via     string `json:"via,omitempty"`
+	Waiting int    `json:"waiting,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// Lines renders the state for `hap status`.
+func (c *ChatHealth) Lines() []string {
+	if c == nil {
+		return nil
+	}
+	if c.Off != "" {
+		return strings.Split("this machine only — "+c.Off, "\n")
+	}
+	lines := []string{"on; no other machine has chat on"}
+	if len(c.Peers) > 0 {
+		lines = nil
+	}
+	for _, p := range c.Peers {
+		line := p.Machine + ": " + p.State
+		if p.Via != "" {
+			line += " (" + p.Via + ")"
+		}
+		if p.Waiting > 0 {
+			line += fmt.Sprintf(", %d message(s) waiting", p.Waiting)
+		}
+		if p.State != "connected" && p.State != "offline" && p.Error != "" {
+			line += " — last try: " + p.Error
+		}
+		lines = append(lines, line)
+	}
+	if c.Note != "" {
+		lines = append(lines, c.Note)
 	}
 	return lines
 }

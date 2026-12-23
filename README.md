@@ -28,7 +28,9 @@ correctable.
   `hap config set tui.disable_check_for_update true`. Two things you can turn on
   do talk to a service: an LLM CLI you configure may use its provider, and
   setting a task source's storage provider to `github_gist` puts that source's
-  checklist in a gist you own — its task text and nothing else.
+  checklist in a gist you own — its task text and nothing else. A shared
+  database puts the store on a server you name, and with one, `hap chat` connects
+  your machines to each other.
 
 > [!IMPORTANT]
 > **Agent compatibility.** Herd Auto Prompter is developed and extensively
@@ -1046,9 +1048,47 @@ most every 10 per channel. `hap config set chat.wake_on_mention false` turns
 waking off.
 
 Messages are kept for 7 days, the newest 5000 per channel, in the state
-directory (`chat.db`) of the machine
-they were posted on. The channel list lives in hap's database, so machines
-sharing one see the same channels; messages do not travel between machines yet.
+directory (`chat.db`) of the machine that sent them and of every machine that received them.
+
+### Chat across machines
+
+Machines find each other through the database they share, so this needs a remote
+one first. Point every machine at the same
+[libsql server](#any-libsql-server-engine--libsql) (Turso Cloud works as well),
+then turn chat on on each:
+
+```bash
+hap config set database.libsql_url libsql://<db>.<provider>
+hap config set database.libsql_auth_token <token>
+hap config set database.engine libsql
+hap config set chat.enabled true
+hap daemon --restart
+hap status                             # chat: server: connected (direct)
+```
+
+With the default local database, chat stays on one machine; `hap status` says so.
+
+Messages then go **straight from machine to machine**, encrypted (WebRTC). The
+database only introduces the two, which takes up to about half a minute after
+both are up. A message for a machine that is away waits on yours and is sent
+when it returns. In case yours is off by then, a message unconfirmed for a
+minute is **also put in the shared database**, readable by anyone who can read
+that database, until the other machine has it or for 7 days:
+`hap config set chat.offline_hold_days 0` keeps message text out of the database.
+
+To connect through a NAT, each machine asks a STUN server for its public address
+(Cloudflare's by default; `chat.stun_urls`, `none` for a local network only).
+Some networks allow no direct connection at all. For those, add a TURN server,
+which relays the encrypted traffic but cannot read it:
+
+```bash
+hap config set chat.turn_url turn:relay.example.com:3478   # add ?transport=tcp where UDP is blocked
+hap config set chat.turn_username <name>
+hap config set chat.turn_password <password>               # or export HAP_CHAT_TURN_PASSWORD
+```
+
+These are refused until the shared database is set up. `database.sync_paused`
+disconnects chat too.
 
 ## Never-auto patterns
 

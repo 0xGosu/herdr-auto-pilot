@@ -812,6 +812,18 @@ wake_on_mention = true            # "@agent-name" or "@channel" in a message typ
                                   # it to read the channel. Never the message, and
                                   # never while hap is paused, the agent is disabled,
                                   # snoozed or waiting, or you are typing there.
+# Chat reaches your other machines only when they all share a remote database
+# (see [database]: engine = "libsql" or "turso"). Messages then go straight from
+# machine to machine, encrypted.
+offline_hold_days = 7             # how long a message for a machine that is away
+                                  # may also wait in the shared database (0 = never,
+                                  # which keeps message text out of it; up to 30)
+stun_urls = ["stun:stun.cloudflare.com:3478"]  # tells a machine its public address;
+                                  # [] connects machines on one network only
+# A relay for networks that allow no direct connection. It cannot read messages.
+# turn_url = "turn:relay.example.com:3478"
+# turn_username = "…"
+# turn_password = "…"             # or HAP_CHAT_TURN_PASSWORD
 
 # ── database ────────────────────────────────────────────────────────
 # Where hap keeps its state. "sqlite" (the default) is one local file in the

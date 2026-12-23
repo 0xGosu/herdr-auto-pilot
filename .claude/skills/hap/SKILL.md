@@ -554,8 +554,28 @@ hap chat channel leave "#general"           # @channel no longer wakes you
 - If a line `You were mentioned in #… Run: hap chat channel read …` appears in
   your pane, hap typed it. Run the command, then decide what the message is worth.
 - Using a channel joins it. `leave` stops `@channel`, not your name.
-- Messages last 7 days, on this machine only. The channel list is shared by
-  every machine on the database.
+- Messages last 7 days. They reach the other machines only when all of them share
+  a remote database and have chat on; `hap status` lists who is connected
+  (`chat:`). `sent` means stored here: a machine that is away gets it later.
+
+### Chat across machines (operator setup)
+
+Machines find each other through a shared database, so a remote one comes FIRST;
+the `chat.turn_*` keys are refused until it is set. On every machine:
+
+```bash
+hap config set database.libsql_url libsql://<db>.<provider>
+hap config set database.libsql_auth_token <token>
+hap config set database.engine libsql
+hap config set chat.enabled true
+hap daemon --restart
+```
+
+Messages travel directly between machines, encrypted. One that stays unconfirmed
+for a minute also waits in the shared database for `chat.offline_hold_days`. If
+`hap status` keeps saying `retrying` for a machine that is up, the two networks
+allow no direct connection: set `chat.turn_url`, `chat.turn_username` and
+`chat.turn_password` on at least one of them.
 
 ## audit
 
@@ -745,6 +765,10 @@ tab-separated stdout is unaffected.
 | `database.node_label` | (hostname) | how other machines see this one beside its agents |
 | `chat.enabled` | `false` | channels where agents talk to one another (`hap chat`) |
 | `chat.wake_on_mention` | `true` | type a "you were mentioned" line into an idle agent named in a message (only while chat is on) |
+| `chat.offline_hold_days` | `7` | how long a message for a machine that is away may wait in the shared database (0 = never, up to 30) |
+| `chat.stun_urls` | Cloudflare | servers that tell a machine its public address; comma-separated, `none` = local network only |
+| `chat.turn_url` | (none) | relay for machines that cannot connect directly: `turn:host:port`; needs a shared database first |
+| `chat.turn_username`, `chat.turn_password` | (none) | its login; the password is never shown, and falls back to `HAP_CHAT_TURN_PASSWORD` |
 | `tui.palette.<role>` | theme default | `title`, `section`, `error`, `ok`, `paused`, `running`, `warn`, `help` |
 
 Palette values are 256-color codes (`"205"`) or hex (`"#ff5faf"`); `""` clears

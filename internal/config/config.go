@@ -1846,6 +1846,90 @@ type Chat struct {
 	// an idle agent's pane when a message names it. Means nothing while chat is
 	// off. Off still delivers the message; the agent just finds it on its own.
 	WakeOnMention bool `toml:"wake_on_mention"`
+
+	// The rest is about OTHER machines, and means nothing until they share a
+	// remote database (see ChatRemoteError).
+
+	// OfflineHoldDays is how long a message for a machine that is away may wait
+	// in the shared database. 0 never puts a message there: it is then delivered
+	// only once both machines are up at the same time.
+	OfflineHoldDays int `toml:"offline_hold_days"`
+	// StunURLs are the servers that tell this machine its public address. An
+	// empty list connects machines on one network only.
+	StunURLs []string `toml:"stun_urls"`
+	// TurnURL is a server that relays the encrypted traffic when two machines
+	// cannot connect directly. Empty is no relay.
+	TurnURL      string `toml:"turn_url,omitempty"`
+	TurnUsername string `toml:"turn_username,omitempty"`
+	// TurnPassword is a secret, shown redacted everywhere. Empty falls back to
+	// the HAP_CHAT_TURN_PASSWORD environment variable.
+	TurnPassword string `toml:"turn_password,omitempty"`
+}
+
+// ChatTurnPasswordEnv is read when chat.turn_password is empty.
+const ChatTurnPasswordEnv = "HAP_CHAT_TURN_PASSWORD"
+
+// Bounds and default of chat.offline_hold_days.
+const (
+	DefaultChatHoldDays = 7
+	MaxChatHoldDays     = 30
+)
+
+// DefaultChatStunURL is Cloudflare's public STUN server.
+const DefaultChatStunURL = "stun:stun.cloudflare.com:3478"
+
+// HoldFor is OfflineHoldDays as a duration, bounded here because an edit of
+// config.toml bypasses `hap config set`.
+func (c Chat) HoldFor() time.Duration {
+	return time.Duration(min(max(c.OfflineHoldDays, 0), MaxChatHoldDays)) * 24 * time.Hour
+}
+
+// TurnSecret is the TURN password in force.
+func (c Chat) TurnSecret() string {
+	if c.TurnPassword != "" {
+		return c.TurnPassword
+	}
+	return os.Getenv(ChatTurnPasswordEnv)
+}
+
+// TurnReady reports whether the relay can be used: a TURN server always wants
+// a name and a password.
+func (c Chat) TurnReady() bool {
+	return c.TurnURL != "" && c.TurnUsername != "" && c.TurnSecret() != ""
+}
+
+// ParseIceURL checks a STUN or TURN server address, adding scheme when it is
+// left out ("host:3478").
+func ParseIceURL(scheme, raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	kind, rest, found := strings.Cut(u, ":")
+	if !found || (kind != scheme && kind != scheme+"s") {
+		kind, rest = scheme, u
+	}
+	if rest == "" || strings.HasPrefix(rest, "/") || strings.ContainsAny(rest, " \t\r\n,@/") {
+		return "", fmt.Errorf("%q is not a %s server: write %s:host:port", raw, strings.ToUpper(scheme), scheme)
+	}
+	return kind + ":" + rest, nil
+}
+
+// ChatRemoteError says why chat cannot reach other machines with this
+// configuration, and what to do about it; nil when it can. Two machines find
+// each other through the database they share, so without one no STUN or TURN
+// setting can help.
+func ChatRemoteError(cfg Config) error {
+	const steps = "point every machine at the same remote libsql database first:\n" +
+		"  hap config set database.libsql_url libsql://<db>.<provider>\n" +
+		"  hap config set database.libsql_auth_token <token>\n" +
+		"  hap config set database.engine libsql\n" +
+		"  hap daemon --restart"
+	if !cfg.Database.IsShared() {
+		return fmt.Errorf("chat stays on this machine while database.engine is %q: machines find each other through a "+
+			"database they share — %s", cfg.Database.EngineOrDefault(), steps)
+	}
+	if err := ValidateDatabase(cfg); err != nil {
+		return fmt.Errorf("chat cannot reach other machines, because the shared database is not set up: %w\n%s", err, steps)
+	}
+	return nil
 }
 
 // PaletteOverrides are optional per-role color overrides for the TUI
@@ -1945,7 +2029,8 @@ func Default() Config {
 		Logging: Logging{Level: "info", MaxSizeMB: 16},
 		TUI:     TUI{TerminalBell: true, HerdrNotification: true, MaxInstances: 1},
 		CLI:     CLI{AIAgentFriendlyOutput: true},
-		Chat:    Chat{WakeOnMention: true},
+		Chat: Chat{WakeOnMention: true, OfflineHoldDays: DefaultChatHoldDays,
+			StunURLs: []string{DefaultChatStunURL}},
 		// Task lists live in hap's own database unless the operator says
 		// otherwise: no file lock behind every read-modify-write, one list per
 		// agent derived rather than hand-pathed, and — under the turso engine —

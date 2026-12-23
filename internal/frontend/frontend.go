@@ -2725,6 +2725,13 @@ var ConfigFields = []ConfigFieldDef{
 	// Channels where agents talk to one another (`hap chat`). Off by default.
 	{Key: "chat.enabled", TUIEditable: true},
 	{Key: "chat.wake_on_mention", TUIEditable: true},
+	// Chat between machines. The turn_* keys are refused without a shared
+	// database (config.ChatRemoteError); the password is redacted.
+	{Key: "chat.offline_hold_days", TUIEditable: true},
+	{Key: "chat.stun_urls", TUIHidden: true},
+	{Key: "chat.turn_url", TUIHidden: true},
+	{Key: "chat.turn_username", TUIHidden: true},
+	{Key: "chat.turn_password", TUIHidden: true},
 	// Where task lists are stored, by DEFAULT — each [[task_sources]] entry may
 	// override it (`hap config task-source set <index> provider …`), and one that does
 	// not keeps FOLLOWING this value, so changing it here really moves every
@@ -3176,6 +3183,26 @@ func FieldValue(cfg config.Config, key string) string {
 		return strconv.FormatBool(cfg.Chat.Enabled)
 	case "chat.wake_on_mention":
 		return strconv.FormatBool(cfg.Chat.WakeOnMention)
+	case "chat.offline_hold_days":
+		return strconv.Itoa(int(cfg.Chat.HoldFor() / (24 * time.Hour)))
+	case "chat.stun_urls":
+		if len(cfg.Chat.StunURLs) == 0 {
+			return "none"
+		}
+		return strings.Join(cfg.Chat.StunURLs, ",")
+	case "chat.turn_url":
+		return pathFieldValue(cfg.Chat.TurnURL)
+	case "chat.turn_username":
+		return pathFieldValue(cfg.Chat.TurnUsername)
+	case "chat.turn_password":
+		// Never the value, as for the database tokens.
+		if cfg.Chat.TurnPassword != "" {
+			return "(set)"
+		}
+		if os.Getenv(config.ChatTurnPasswordEnv) != "" {
+			return "(from " + config.ChatTurnPasswordEnv + ")"
+		}
+		return "(none)"
 	case "task_source_provider.provider":
 		// Resolved rather than read raw, so a Config built in memory (or one
 		// predating the section) renders the provider actually in force instead
@@ -3921,9 +3948,57 @@ func (a *App) SetField(ctx context.Context, key, value string) (reloaded bool, e
 			}
 			cfg.Chat.WakeOnMention = v
 			return nil
+		case "chat.offline_hold_days":
+			v, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || v < 0 || v > config.MaxChatHoldDays {
+				return fmt.Errorf("chat.offline_hold_days must be 0 (never) to %d, got %q", config.MaxChatHoldDays, value)
+			}
+			cfg.Chat.OfflineHoldDays = v
+			return nil
+		case "chat.stun_urls":
+			urls := []string{}
+			if v := strings.TrimSpace(value); v != "" && v != "none" {
+				for _, raw := range strings.Split(v, ",") {
+					u, err := config.ParseIceURL("stun", raw)
+					if err != nil {
+						return err
+					}
+					urls = append(urls, u)
+				}
+			}
+			cfg.Chat.StunURLs = urls
+			return nil
+		case "chat.turn_url", "chat.turn_username", "chat.turn_password":
+			return setChatTurn(cfg, key, strings.TrimSpace(value))
 		}
 		return fmt.Errorf("unknown config field %q", key)
 	}, recordToggle)
+}
+
+// setChatTurn sets one key of the TURN relay. Without a shared database a relay
+// can never be used, so that is said here, with the way out, rather than left
+// for the operator to discover; clearing a value is always allowed.
+func setChatTurn(cfg *config.Config, key, value string) error {
+	if value != "" {
+		if err := config.ChatRemoteError(*cfg); err != nil {
+			return fmt.Errorf("%s was not set: %w", key, err)
+		}
+	}
+	switch key {
+	case "chat.turn_url":
+		if value != "" {
+			var err error
+			if value, err = config.ParseIceURL("turn", value); err != nil {
+				return err
+			}
+		}
+		cfg.Chat.TurnURL = value
+	case "chat.turn_username":
+		cfg.Chat.TurnUsername = value
+	case "chat.turn_password":
+		cfg.Chat.TurnPassword = value
+	}
+	return nil
 }
 
 // SplitCommand splits a command line into argv, honoring single and double

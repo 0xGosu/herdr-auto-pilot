@@ -116,6 +116,8 @@ var migrateNotCopied = map[string]string{
 	"herdr_locations":         "machine-local herdr bookkeeping, re-derived by the daemon",
 	"roster_meta":             "the roster's publish stamp, rewritten by the next publish",
 	"nodes":                   "each node's heartbeat row, rewritten by its own daemon",
+	"chat_signals":            "a connection attempt between two running daemons, dead within minutes",
+	"chat_held":               "exists only on a shared store; the sender still has the message in chat.db",
 	"legacy_imports":          "written by Migrate itself as the record of this copy",
 }
 

@@ -1046,7 +1046,7 @@ works again, its pane is recycled, or it leaves the listing.
   index live in the plugin's config/state dir with normal user permissions; the
   control socket is owner-only; the operator can clear/reset learned and audit
   data (`hap clear-data`). A dedicated no-egress test (`internal/privacy`) asserts
-  NFR-007. It allows exactly FOUR outbound calls, all by name and all operator
+  NFR-007. It allows exactly FIVE outbound paths, all by name and all operator
   opt-in. The third is the `turso` store engine (`internal/store/turso/turso.go`),
   which syncs the WHOLE store with a Turso Cloud database the operator owns so
   several of their machines share one hap view; the default engine is `sqlite`, a
@@ -1054,7 +1054,10 @@ works again, its pane is recycled, or it leaves the listing.
   done inside the SDK. The fourth is the `libsql` store engine
   (`internal/store/libsql/hrana.go`), which keeps the same WHOLE store on any
   libsql server the operator names (Turso Cloud, a hosted provider, their own
-  sqld), syncing a local replica with it by speaking Hrana over HTTP. The other two: the release check (`internal/updatecheck/fetch.go`), which asks GitHub
+  sqld), syncing a local replica with it by speaking Hrana over HTTP. The fifth is
+  `hap chat` between machines (`internal/chatmesh/webrtc/webrtc.go`), which on such a
+  shared store sends chat messages, encrypted, straight to the operator's other
+  machines, helped by the configured STUN server and optional TURN relay. The other two: the release check (`internal/updatecheck/fetch.go`), which asks GitHub
   for the newest published version, sends nothing about the operator or their
   panes, and is switched off by `[tui] disable_check_for_update`; and the
   `github_gist` task-list backend (`internal/taskstore/gist/gist.go`), which reads
@@ -1188,7 +1191,7 @@ the sections they gate.
 | **NFR-005** | Auditability completeness | Represent 100% of automated decisions and escalations in the audit log (1:1 action-to-record ratio); no autonomous action without a corresponding record. |
 | **NFR-005a** | Allowlist corpus regression | Maintain and CI-regression-test the irreversible-op corpus so seed patterns match 100% of it; a corpus miss fails the build. |
 | **NFR-006** | LLM fallback timeout | Bound LLM consultation by a configurable timeout; on timeout / missing / unparseable output, fail safe and escalate. |
-| **NFR-007** | Privacy / no telemetry | Keep all data local; make no outbound calls beyond the Herdr socket, the configured local LLM CLI, the opt-out GitHub release check (`internal/updatecheck`, version numbers only), and — only when the operator explicitly selects them — three opt-in remotes the operator owns: a remote task-list storage provider's API, carrying the task text of the sources configured for it and nothing else; and, under `[database] engine = "turso"` or `"libsql"`, the operator's own Turso Cloud database or libsql server, which then holds the WHOLE store (agents, escalations with pane excerpts, audit, learned rules) so several of the operator's machines share one view. The default posture is fully local: the default provider (`database`, hap's own database) and the default engine (`sqlite`, a local file) both stay on the machine, and so does the `local_fs` provider an older install is pinned to. Emit no telemetry. |
+| **NFR-007** | Privacy / no telemetry | Keep all data local; make no outbound calls beyond the Herdr socket, the configured local LLM CLI, the opt-out GitHub release check (`internal/updatecheck`, version numbers only), and — only when the operator explicitly selects them — three opt-in remotes the operator owns: a remote task-list storage provider's API, carrying the task text of the sources configured for it and nothing else; and, under `[database] engine = "turso"` or `"libsql"`, the operator's own Turso Cloud database or libsql server, which then holds the WHOLE store (agents, escalations with pane excerpts, audit, learned rules) so several of the operator's machines share one view. With `chat.enabled` on such a shared store, chat messages go encrypted from machine to machine, helped by the configured STUN and TURN servers. The default posture is fully local: the default provider (`database`, hap's own database) and the default engine (`sqlite`, a local file) both stay on the machine, and so does the `local_fs` provider an older install is pinned to. Emit no telemetry. |
 | **NFR-008** | Portability | Run on Linux and macOS, avoiding design that precludes a future Windows build. |
 | **NFR-009** | Control-mutation propagation | Reflect a control mutation (esp. pause/kill) issued from TUI/CLI in daemon behavior within a small bounded delay (target ≤ 1 s). |
 

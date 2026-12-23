@@ -288,3 +288,13 @@ func TestChatReadDropsTheWakesItShows(t *testing.T) {
 		t.Errorf("%d wakes left after seeing one of two messages, want 1", pend())
 	}
 }
+
+func TestTheRelayPasswordIsNeverPrinted(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "config", "set", "database.libsql_url", "libsql://hap.example.com")
+	runCLI(t, app, "config", "set", "database.engine", "libsql")
+	out := runCLI(t, app, "config", "set", "chat.turn_password", "hunter2") + runCLI(t, app, "config", "fields")
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("printed:\n%s", out)
+	}
+}

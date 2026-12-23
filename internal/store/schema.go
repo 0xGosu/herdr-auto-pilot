@@ -472,7 +472,9 @@ CREATE TABLE IF NOT EXISTS nodes (
 	last_seen INTEGER NOT NULL DEFAULT 0,
 	-- Until when a TUI on this node is watching the fleet; other nodes' daemons
 	-- publish their roster faster while anyone is (see daemon.rosterDemand).
-	watching_until INTEGER NOT NULL DEFAULT 0
+	watching_until INTEGER NOT NULL DEFAULT 0,
+	-- That machine's chat.enabled.
+	chat_enabled INTEGER NOT NULL DEFAULT 0
 );
 -- The chat channels (hap chat), one list for the whole fleet: like signatures, a row
 -- belongs to no node, so there is no node_id here. The messages are NOT in this
@@ -481,6 +483,33 @@ CREATE TABLE IF NOT EXISTS chat_channels (
 	name TEXT PRIMARY KEY,
 	created_by TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
+);
+-- How two machines find each other for chat: at most one row per direction, FROM
+-- from_node TO node_id, written and deleted only by from_node. The payload is
+-- one column so that a sync merging column by column cannot mix two attempts.
+CREATE TABLE IF NOT EXISTS chat_signals (
+	node_id TEXT NOT NULL,
+	from_node TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (node_id, from_node)
+);
+-- Chat messages waiting for a machine that was not reachable (node_id), put here
+-- by from_node. Deleted by the recipient once stored, or by the sender when
+-- chat.offline_hold_days is over.
+CREATE TABLE IF NOT EXISTS chat_held (
+	node_id TEXT NOT NULL,
+	id TEXT NOT NULL,
+	from_node TEXT NOT NULL,
+	channel TEXT NOT NULL,
+	agent TEXT NOT NULL,
+	machine TEXT NOT NULL,
+	sent_at INTEGER NOT NULL,
+	-- The sender's own order, for messages of the same millisecond.
+	seq INTEGER NOT NULL,
+	body TEXT NOT NULL,
+	held_at INTEGER NOT NULL,
+	PRIMARY KEY (node_id, id)
 );
 `
 
@@ -586,6 +615,8 @@ var columnAdds = []columnAdd{
 	{"agent_actions", "terminal_id", `ALTER TABLE agent_actions ADD COLUMN terminal_id TEXT NOT NULL DEFAULT ''`},
 	{"agent_actions", "side_effect", `ALTER TABLE agent_actions ADD COLUMN side_effect INTEGER NOT NULL DEFAULT 0`},
 	{"agent_roster", "list_seq", `ALTER TABLE agent_roster ADD COLUMN list_seq INTEGER NOT NULL DEFAULT 0`},
+	// 0 on a node running an older build, which has no chat between machines.
+	{"nodes", "chat_enabled", `ALTER TABLE nodes ADD COLUMN chat_enabled INTEGER NOT NULL DEFAULT 0`},
 }
 
 // nodeOwnedIntegerPKTables are the INTEGER PRIMARY KEY tables that gained a
@@ -831,7 +862,8 @@ func (s *Store) SchemaCurrent(ctx context.Context) (bool, error) {
 	// table missing from this list would never be created on any node that
 	// bootstrapped before it existed. (PRAGMA table_info on an absent table
 	// yields no rows, so hasColumn answers false for it.)
-	for _, table := range []string{"agent_roster_tombstones", "roster_meta", "nodes", "task_lists", "legacy_imports"} {
+	for _, table := range []string{"agent_roster_tombstones", "roster_meta", "nodes", "task_lists", "legacy_imports",
+		"chat_signals", "chat_held"} {
 		has, err := s.hasColumn(ctx, table, "node_id")
 		if err != nil || !has {
 			return false, err

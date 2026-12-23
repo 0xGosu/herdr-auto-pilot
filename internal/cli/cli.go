@@ -1182,6 +1182,13 @@ func status(ctx context.Context, app *frontend.App, out io.Writer, args []string
 	if h.FleetSyncLine != "" {
 		fmt.Fprintf(out, "fleet sync:          %s\n", h.FleetSyncLine)
 	}
+	for i, line := range h.ChatLines {
+		label := "chat:"
+		if i > 0 {
+			label = ""
+		}
+		fmt.Fprintf(out, "%-20s %s\n", label, line)
+	}
 	// A pause has the same CONSEQUENCE as isolation and a completely different
 	// remedy, so it says both: what is not happening, and the one key that
 	// ends it. Not a warning — the operator asked for this.
@@ -1858,7 +1865,7 @@ func configCmd(ctx context.Context, app *frontend.App, out io.Writer, args []str
 			return err
 		}
 		shown := value
-		if key == "database.turso_auth_token" || key == "database.libsql_auth_token" {
+		if key == "database.turso_auth_token" || key == "database.libsql_auth_token" || key == "chat.turn_password" {
 			// A secret, and this line is what lands in a terminal scrollback.
 			shown = "(set)"
 		}
@@ -1877,6 +1884,13 @@ func configCmd(ctx context.Context, app *frontend.App, out io.Writer, args []str
 			// entirely healthy.
 			fmt.Fprintln(deprecationOut, "note: [database] is read when a process opens its store — "+
 				"run `hap daemon --restart` and reopen the TUI for it to take effect")
+		}
+		if key == "chat.enabled" {
+			if cfg, err := app.Config(); err == nil && cfg.Chat.Enabled {
+				if err := config.ChatRemoteError(cfg); err != nil {
+					fmt.Fprintf(deprecationOut, "note: agents on this machine can chat now. To include other machines: %v\n", err)
+				}
+			}
 		}
 		PrintNextSteps(out, configHints())
 		return nil

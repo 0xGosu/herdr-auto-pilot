@@ -26,7 +26,7 @@ var nodeScopedTables = map[string]bool{
 	"task_reservations": true, "llm_requests": true, "llm_decisions": true, "llm_retries": true,
 	"corrections": true, "kill_events": true, "audit_log": true, "agent_actions": true,
 	"agent_roster": true, "agent_roster_tombstones": true, "herdr_locations": true, "roster_meta": true, "nodes": true,
-	"task_lists": true, "legacy_imports": true,
+	"task_lists": true, "legacy_imports": true, "chat_signals": true, "chat_held": true,
 }
 
 // explicitIDTables are the INTEGER PRIMARY KEY tables: an INSERT must name id
@@ -86,6 +86,7 @@ var nodeScopeExemptions = map[string]string{
 	"FleetAgentNames#1":              "fleet read: every node's names, keyed by (node, agent)",
 	"DisabledAgentsAll#1":            "fleet read: every node's disabled agents, keyed by (node, agent)",
 	"SnoozedAgentsAll#1":             "fleet read: every node's snoozed agents, keyed by (node, agent)",
+	"ExpireHeldChat#1":               "by from_node: what THIS node left for any other",
 	"WaitingAgentsAll#1":             "fleet read: every node's declared waits, keyed by (node, agent)",
 }
 
