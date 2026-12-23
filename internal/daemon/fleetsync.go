@@ -267,6 +267,15 @@ func (d *Daemon) runFleetSync(ctx context.Context) {
 			return false
 		}
 		owed = !ok
+		if b, sliced := sync.(ports.PushBacklogPort); ok && sliced && b.Backlog() {
+			// More of a large backlog is waiting. Through the channel, not a
+			// loop here, so a due pull and the pause gate get their turn.
+			owed = true
+			select {
+			case d.fleetPushNow <- struct{}{}:
+			default:
+			}
+		}
 		return true
 	}
 	payOwed := func() bool {

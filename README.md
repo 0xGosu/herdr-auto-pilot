@@ -1182,11 +1182,19 @@ sharing, conflicts and privacy applies unchanged. What differs:
 - The change log keeps entries until every node that synced in the last 7 days
   has read them, and never longer than 7 days. A node offline for longer
   re-copies the tables on its next pull, pushing its own unpushed changes first.
-- The local database is **not** imported automatically. Run
-  `hap migrate --to libsql` with the daemon stopped; it writes straight to the
-  server, and every node's replica picks the rows up from there.
-  `hap migrate --to sqlite --from libsql` goes back. It copies the **server's**
-  rows, so let a node that was offline sync first.
+- **An existing local database is imported on the first start**, once: rules,
+  decisions, audit history, corrections, agent names and `database` task lists.
+  It is copied into the replica in one local transaction and uploaded in the
+  background in small batches; `hap status` shows what is still unpushed. An
+  upload cut short resumes, and nothing is duplicated if it runs again. No row of
+  `herd-auto-prompter.db` is changed and it stays where it is — move it away
+  before the first start if you do not want its history shared. Copied rows keep
+  their place in time, and a rule the shared database already has wins.
+- A machine that already has its own history in the shared database is not
+  imported unasked: stop the daemon and run `hap migrate --to libsql`. It is safe
+  to repeat: a second run adds only what the local file gained since the first,
+  and does not bring back what was deleted in between. `hap migrate --to sqlite --from libsql` goes back. That copies the
+  **server's** rows, so let a node that was offline sync first.
 - A Turso Cloud database can be used by either engine; the schema is identical.
 
 ## Health and disk usage

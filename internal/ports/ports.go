@@ -612,6 +612,11 @@ type FleetSyncPort interface {
 	Stats(ctx context.Context) (FleetSyncStats, error)
 }
 
+// PushBacklogPort is an optional capability of a FleetSyncPort whose Push sends
+// a large backlog in slices: Backlog reports that the last one stopped with more
+// to send, so the caller pushes again as soon as it has done its other work.
+type PushBacklogPort interface{ Backlog() bool }
+
 // StorePort is the persistence boundary. Write-ownership is partitioned:
 // daemon-exclusive writers for signatures/agent_rate/error_retries/decisions,
 // daemon-emitted audit rows, and signature_embeddings (with one maintenance

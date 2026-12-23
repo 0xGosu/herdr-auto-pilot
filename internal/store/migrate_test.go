@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -463,54 +466,373 @@ func migrateInto(t *testing.T, src *Store, allNodes bool) *Store {
 	return dst
 }
 
-// TestMigrateRefusesADestinationThatAlreadyHasHistory: the copy re-allocates
-// every id, so INSERT OR IGNORE cannot recognize a row it has already written
-// under a different one — a second run duplicates everything rather than
-// merging. Refusing is the guard, which is why it is not the legacy_imports
-// once-per-node marker: that would make the round trip this feature exists for
-// impossible by construction.
-func TestMigrateRefusesADestinationThatAlreadyHasHistory(t *testing.T) {
+// TestMigrateUpIsRepeatable: a copy into a shared store derives every id from
+// the row, so a second run recognizes all of it and a later one adds only what
+// the local file gained since. Without that, resuming an interrupted upload
+// would duplicate whatever had already arrived — on every node.
+func TestMigrateUpIsRepeatable(t *testing.T) {
 	skipUnlessSQLite(t)
 	ctx := context.Background()
-	homeDir := t.TempDir()
-	home, err := Open(filepath.Join(homeDir, "herd-auto-prompter.db"))
+	home, err := Open(filepath.Join(t.TempDir(), "herd-auto-prompter.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer home.Close()
 	seedHistory(t, home, "1")
 	shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), home.self, 3)
+	up := func() *MigrateReport {
+		t.Helper()
+		rep, err := Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if up().Total == 0 {
+		t.Fatal("the first copy wrote nothing")
+	}
+	if rep := up(); rep.Total != 0 {
+		t.Errorf("a repeated copy wrote %d rows again: %+v", rep.Total, rep.Tables)
+	}
+	// In between: the shared store forgets a rule, its daemon moves an open
+	// hand-out's timestamp, and the local file gains one row.
+	if _, err := shared.DeleteSignature(ctx, "sig-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := shared.TouchTaskReservations(ctx, 5, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond) // a later millisecond than the copy began in
+	if _, err := home.AppendAudit(ctx, domain.AuditRecord{AgentID: "1", Trigger: "later", SituationType: domain.SituationIdle,
+		Action: "noop", Status: "auto", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := home.RecordDecision(ctx, domain.DecisionRecord{Signature: "sig-1", SituationType: domain.SituationApproval,
+		AgentType: "claude", ChosenAction: "yes", Source: domain.SourceOperator, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err) // for the rule that is gone there: it stays behind with it
+	}
+	if rep := up(); rep.Total != 1 {
+		t.Errorf("a copy after one new local row wrote %d rows, want 1: %+v", rep.Total, rep.Tables)
+	}
+	if sig, err := shared.GetSignature(ctx, "sig-1"); err != nil || sig != nil {
+		t.Errorf("the repeat brought a deleted rule back: %+v, %v", sig, err)
+	}
+	// The same after a copy that never got to record itself: the hand-out's
+	// moved timestamp must not read as a stranger's row.
+	if _, err := shared.db.Exec(`DELETE FROM legacy_imports`); err != nil {
+		t.Fatal(err)
+	}
+	up()
+}
 
-	if _, err := Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local"}); err != nil {
-		t.Fatal(err)
+// TestMigrateIntoALocalFileWithHistoryIsRefused: its ids are a plain counter,
+// so a second copy down would duplicate every row. --force does exactly that,
+// which is what the refusal protects from, so the test states it.
+func TestMigrateIntoALocalFileWithHistoryIsRefused(t *testing.T) {
+	skipUnlessSQLite(t)
+	ctx := context.Background()
+	shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), "00000000000000aa", 3)
+	seedHistory(t, shared, "1")
+	home := migrateInto(t, shared, false)
+	before := rowCount(t, home, "audit_log")
+	if _, err := Migrate(ctx, MigrateOptions{Src: shared, Dst: home, SourceLabel: "x"}); !errors.Is(err, ErrDestinationNotEmpty) {
+		t.Fatalf("error = %v, want ErrDestinationNotEmpty", err)
 	}
-	before, err := shared.AuditLog(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
+	if n := rowCount(t, home, "audit_log"); n != before {
+		t.Errorf("the refused copy still wrote: %d → %d audit rows", before, n)
 	}
-	_, err = Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local"})
-	if !errors.Is(err, ErrDestinationNotEmpty) {
-		t.Fatalf("second migration error = %v, want ErrDestinationNotEmpty", err)
-	}
-	after, err := shared.AuditLog(ctx, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after) != len(before) {
-		t.Errorf("the refused migration still wrote: %d → %d audit rows", len(before), len(after))
-	}
-	// --force is the operator's override, and it duplicates rather than
-	// merging — which is exactly what the refusal is protecting them from, so
-	// the test states it rather than leaving it to be discovered.
-	if _, err := Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local", Force: true}); err != nil {
+	if _, err := Migrate(ctx, MigrateOptions{Src: shared, Dst: home, SourceLabel: "x", Force: true}); err != nil {
 		t.Fatalf("--force must proceed: %v", err)
 	}
-	forced, err := shared.AuditLog(ctx, 100)
+	if n := rowCount(t, home, "audit_log"); n != 2*before {
+		t.Errorf("--force: %d → %d audit rows, want twice as many", before, n)
+	}
+}
+
+func rowCount(t *testing.T, s *Store, table string) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestMigrateUpFindsRowsUnderAnyID: rows are recognized in a shared store by
+// what they are, not by the id a copy would give them. The three ways they come
+// to be there under another one: the file came down from that store — after the
+// node had copied history up and then lived there, so its oldest rows DO have a
+// copy's ids; an older hap copied it with ids from the clock; and another node
+// brought the fleet's decisions in first.
+func TestMigrateUpFindsRowsUnderAnyID(t *testing.T) {
+	skipUnlessSQLite(t)
+	ctx := context.Background()
+	const node = "00000000000000aa"
+	openHome := func(t *testing.T) *Store {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, NodeIDFile), []byte(node+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		home, err := Open(filepath.Join(dir, "herd-auto-prompter.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { home.Close() })
+		return home
+	}
+	up := func(t *testing.T, src, dst *Store) {
+		t.Helper()
+		if _, err := Migrate(ctx, MigrateOptions{Src: src, Dst: dst, SourceLabel: "up", DestLabel: "libsql://example"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tables := []string{"audit_log", "decisions", "corrections", "kill_events", "task_reservations", "signatures", "agent_actions"}
+	counts := func(t *testing.T, s *Store) map[string]int {
+		out := map[string]int{}
+		for _, tbl := range tables {
+			out[tbl] = rowCount(t, s, tbl)
+		}
+		return out
+	}
+	t.Run("a round trip through a local file", func(t *testing.T) {
+		shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), node, 3)
+		home := openHome(t)
+		seedHistory(t, home, "1")
+		up(t, home, shared)
+		time.Sleep(5 * time.Millisecond)
+		seedHistory(t, shared, "2") // lived there since
+		want := counts(t, shared)
+		away := migrateInto(t, shared, false)
+		time.Sleep(5 * time.Millisecond)
+		if _, err := away.AppendAudit(ctx, domain.AuditRecord{AgentID: "1", Trigger: "on sqlite", SituationType: domain.SituationIdle,
+			Action: "noop", Status: "auto", CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		// Deleted in the shared store while this machine was away on sqlite.
+		if _, err := shared.DeleteSignature(ctx, "sig-2"); err != nil {
+			t.Fatal(err)
+		}
+		gone := counts(t, shared)
+		if gone["signatures"] >= want["signatures"] {
+			t.Fatal("control: the rule was not deleted")
+		}
+		up(t, away, shared)
+		gone["audit_log"]++
+		if got := counts(t, shared); !maps.Equal(got, gone) {
+			t.Errorf("after the round trip: %v, want %v", got, gone)
+		}
+	})
+	t.Run("a round trip of every node's rows", func(t *testing.T) {
+		shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), node, 3)
+		seedHistory(t, shared, "1")
+		if _, err := shared.db.Exec(`UPDATE audit_log SET node_id = 'other', trigger = 'a peer''s'`); err != nil {
+			t.Fatal(err)
+		}
+		seedHistory(t, shared, "2")
+		want := counts(t, shared)
+		away := migrateInto(t, shared, true)
+		for _, force := range []bool{false, true} {
+			if _, err := Migrate(ctx, MigrateOptions{Src: away, Dst: shared, SourceLabel: "up", DestLabel: "libsql://example",
+				AllNodes: true, Force: force}); err != nil {
+				t.Fatal(err)
+			}
+			if got := counts(t, shared); !maps.Equal(got, want) {
+				t.Errorf("force=%v: %v, want %v", force, got, want)
+			}
+		}
+	})
+	// A machine that had no history of its own there took the fleet's rules home;
+	// one was deleted while it was away. By hand and on its own.
+	for _, automatic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a newcomer's copy of the fleet's rules, automatic=%v", automatic), func(t *testing.T) {
+			shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), node, 3)
+			seedHistory(t, shared, "1")
+			seedHistory(t, shared, "2")
+			for _, tbl := range []string{"audit_log", "corrections", "kill_events", "task_reservations", "agent_actions"} {
+				if _, err := shared.db.Exec(`UPDATE ` + tbl + ` SET node_id = 'other'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			away := migrateInto(t, shared, false)
+			time.Sleep(5 * time.Millisecond)
+			if _, err := away.AppendAudit(ctx, domain.AuditRecord{AgentID: "1", Trigger: "on sqlite", SituationType: domain.SituationIdle,
+				Action: "noop", Status: "auto", CreatedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := shared.DeleteSignature(ctx, "sig-2"); err != nil {
+				t.Fatal(err)
+			}
+			want := counts(t, shared)
+			want["audit_log"]++
+			if automatic {
+				if err := ImportLegacy(ctx, shared, LegacyImport{Path: away.path, DestLabel: "libsql://example"}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				up(t, away, shared)
+			}
+			if got := counts(t, shared); !maps.Equal(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+	t.Run("a server recreated under the same name", func(t *testing.T) {
+		shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), node, 3)
+		seedHistory(t, shared, "1")
+		want := counts(t, shared)
+		away := migrateInto(t, shared, false)
+		fresh := sharedShapedStore(t, filepath.Join(t.TempDir(), "fresh.db"), node, 3)
+		up(t, away, fresh)
+		if got := counts(t, fresh); !maps.Equal(got, want) {
+			t.Errorf("the new server got %v, want all of %v", got, want)
+		}
+	})
+	t.Run("over an older hap's copy", func(t *testing.T) {
+		shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), node, 3)
+		home := openHome(t)
+		seedHistory(t, home, "1")
+		up(t, home, shared)
+		want := counts(t, shared)
+		for _, q := range []string{`UPDATE audit_log SET id = id + (3600000 << 22) - 512`,
+			`UPDATE decisions SET id = id + (3600000 << 22) - 512`, `DELETE FROM legacy_imports`} {
+			if _, err := shared.db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		up(t, home, shared)
+		if got := counts(t, shared); !maps.Equal(got, want) {
+			t.Errorf("after the repeat: %v, want %v", got, want)
+		}
+	})
+	t.Run("another node brought the decisions", func(t *testing.T) {
+		shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), node, 3)
+		home := openHome(t)
+		seedHistory(t, home, "1")
+		up(t, home, shared)
+		want := counts(t, shared)
+		for _, q := range []string{`UPDATE decisions SET node_id = 'other', id = id + 1024`, `DELETE FROM audit_log`,
+			`DELETE FROM corrections`, `DELETE FROM kill_events`, `DELETE FROM task_reservations`, `DELETE FROM agent_actions`,
+			`DELETE FROM legacy_imports`} {
+			if _, err := shared.db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		up(t, home, shared)
+		if got := counts(t, shared); !maps.Equal(got, want) {
+			t.Errorf("this node's own rows beside a peer's decisions: %v, want %v", got, want)
+		}
+		var dangling int
+		if err := shared.db.QueryRow(`SELECT count(*) FROM audit_log WHERE decision_id != 0 AND decision_id NOT IN
+			(SELECT id FROM decisions)`).Scan(&dangling); err != nil || dangling != 0 {
+			t.Errorf("%d audit rows point at no decision (%v)", dangling, err)
+		}
+	})
+}
+
+// TestMigrateUpAgainWithATailFromTheFuture: the last rows of a file whose clock
+// ran ahead count as their predecessor's time until something follows them, so a
+// repeat would derive other ids for them.
+func TestMigrateUpAgainWithATailFromTheFuture(t *testing.T) {
+	skipUnlessSQLite(t)
+	ctx := context.Background()
+	home, err := Open(filepath.Join(t.TempDir(), "herd-auto-prompter.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(forced) <= len(before) {
-		t.Errorf("--force copied nothing: %d → %d audit rows", len(before), len(forced))
+	defer home.Close()
+	add := func(trigger string, at time.Time) {
+		t.Helper()
+		if _, err := home.AppendAudit(ctx, domain.AuditRecord{AgentID: "1", Trigger: trigger, SituationType: domain.SituationIdle,
+			Action: "noop", Status: "auto", CreatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), home.self, 3)
+	add("past", time.Now().Add(-time.Hour))
+	add("ahead", time.Now().Add(time.Hour))
+	for range 2 {
+		if _, err := Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local"}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+		add("right again", time.Now())
+	}
+	if n := rowCount(t, shared, "audit_log"); n != 3 {
+		t.Errorf("%d audit rows after two copies of 2 and then 3, want 3", n)
+	}
+}
+
+// TestMigrateDoesNotReuseAnIDHeldByAStranger: INSERT OR IGNORE would drop the
+// row and leave every reference to it pointing at whatever holds the id.
+func TestMigrateDoesNotReuseAnIDHeldByAStranger(t *testing.T) {
+	skipUnlessSQLite(t)
+	ctx := context.Background()
+	home, err := Open(filepath.Join(t.TempDir(), "herd-auto-prompter.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer home.Close()
+	seedHistory(t, home, "1")
+	shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), home.self, 3)
+	up := func() {
+		t.Helper()
+		if _, err := Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up()
+	n := rowCount(t, shared, "decisions")
+	// The ids are taken by decisions this file does not have.
+	for _, q := range []string{`UPDATE decisions SET chosen_action = 'a stranger'`, `DELETE FROM audit_log`, `DELETE FROM legacy_imports`} {
+		if _, err := shared.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up()
+	if got := rowCount(t, shared, "decisions"); got != 2*n {
+		t.Errorf("%d decisions, want the strangers' %d and this file's %d", got, n, n)
+	}
+	var wrong int
+	if err := shared.db.QueryRow(`SELECT count(*) FROM audit_log a JOIN decisions d ON d.id = a.decision_id
+		WHERE d.chosen_action = 'a stranger'`).Scan(&wrong); err != nil || wrong != 0 {
+		t.Errorf("%d audit rows point at a stranger's decision (%v)", wrong, err)
+	}
+}
+
+// TestMigrateRefusesADamagedLocalDatabase: what a copy into a shared store
+// reads, every node gets.
+func TestMigrateRefusesADamagedLocalDatabase(t *testing.T) {
+	skipUnlessSQLite(t)
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "herd-auto-prompter.db")
+	home, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedHistory(t, home, "1")
+	// An index that disagrees with its table: every page reads fine, so only
+	// the check finds it.
+	for _, q := range []string{`PRAGMA writable_schema = ON`,
+		`UPDATE sqlite_master SET rootpage = (SELECT rootpage FROM sqlite_master WHERE name = 'idx_decisions_signature')
+			WHERE name = 'idx_audit_status'`} {
+		if _, err := home.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home.Close()
+	home, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer home.Close()
+	shared := sharedShapedStore(t, filepath.Join(t.TempDir(), "shared.db"), home.self, 3)
+	if _, err := Migrate(ctx, MigrateOptions{Src: home, Dst: shared, SourceLabel: "local"}); err == nil ||
+		!strings.Contains(err.Error(), "local database is damaged") {
+		t.Fatalf("err = %v, want the damage named", err)
+	}
+	if log, err := shared.AuditLog(ctx, 10); err != nil || len(log) != 0 {
+		t.Errorf("a damaged database was copied: %d audit rows, %v", len(log), err)
 	}
 }
 

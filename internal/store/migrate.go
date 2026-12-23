@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
+	"strings"
 )
 
 // Migrate copies a hap store into another one, in either direction between the
@@ -49,23 +49,29 @@ import (
 //
 // # Ids
 //
-// The two engines assign ids differently — turso needs explicit ids from an
-// allocator so rows minted on different machines can never collide, while
+// The two engines assign ids differently — a shared database needs explicit,
+// node-scoped ids so rows minted on different machines can never collide, while
 // sqlite leaves INTEGER PRIMARY KEY to AUTOINCREMENT — and the direction
-// therefore decides which is used. nextID resolves that once: the destination's
-// allocator when it has one, otherwise an explicit counter above the table's
-// current maximum, which keeps the ascending-order property in both directions
-// and leaves sqlite_sequence correct for the inserts that follow.
+// therefore decides which is used. nextID resolves that once: into a shared
+// store an id derived from the row itself (importIDs), otherwise an explicit
+// counter above the table's current maximum, which keeps the ascending-order
+// property in both directions and leaves sqlite_sequence correct for the
+// inserts that follow.
 //
 // # Running it safely
 //
 // The caller must have established that NO daemon is running (see
 // cmd/hap/migrate.go): under turso the daemon holds the only handle to the sync
 // database, and under either engine a live daemon would be writing into a store
-// being copied out of or into. Opt.Force aside, a destination that already
-// holds history is refused rather than merged: the copier re-allocates ids, so
-// INSERT OR IGNORE cannot recognize a row it has already written under a
-// different one, and a second run would duplicate every audit and decision row.
+// being copied out of or into.
+//
+// Into a shared store the copy never duplicates: a row already there is found by
+// its content (importIdentity), whoever put it there. A repeat finishes a copy
+// that did not complete, or tops up one that did with what the local file gained
+// since; opt.Force also puts back what the shared store deleted in between.
+//
+// Into a local file, whose ids are a plain counter, any copy onto existing
+// history would duplicate it and is refused unless opt.Force.
 func Migrate(ctx context.Context, opt MigrateOptions) (*MigrateReport, error) {
 	if opt.Src == nil || opt.Dst == nil {
 		return nil, errors.New("migrate: both a source and a destination store are required")
@@ -76,6 +82,10 @@ func Migrate(ctx context.Context, opt MigrateOptions) (*MigrateReport, error) {
 	im := newImporter(ctx, opt.Src, opt.Dst)
 	im.counts = map[string]int{}
 	im.legacyPath = opt.SourceLabel
+	im.destLabel = opt.DestLabel
+	if !opt.Force {
+		im.deleted = opt.Deleted
+	}
 	if !opt.AllNodes {
 		// The SOURCE's node, not the destination's: going turso→sqlite the two
 		// are the same machine, but going sqlite→turso the source file has its
@@ -83,14 +93,10 @@ func Migrate(ctx context.Context, opt MigrateOptions) (*MigrateReport, error) {
 		// nothing at all.
 		im.srcNode = opt.Src.self
 	}
-	err := opt.Dst.tx(ctx, func(tx *sql.Tx) error {
+	err := im.copyInto(func(tx *sql.Tx) error {
 		if !opt.Force {
-			held, err := im.destinationHistory(tx)
-			if err != nil {
+			if err := im.admit(tx); err != nil {
 				return err
-			}
-			if held > 0 {
-				return fmt.Errorf("%w: it already holds %d audit row(s)", ErrDestinationNotEmpty, held)
 			}
 		}
 		if err := im.copyAll(tx); err != nil {
@@ -102,12 +108,15 @@ func Migrate(ctx context.Context, opt MigrateOptions) (*MigrateReport, error) {
 		// INSERT, or a second migration onto this node fails on the key.
 		//
 		// Writing it is what keeps the AUTOMATIC import from running again
-		// after a manual sqlite→turso move: ImportLegacy gates on this row, and
-		// without it the next daemon start would fold the same local file in a
-		// second time, under fresh ids.
+		// after a manual move up: ImportLegacy gates on this row. In a local
+		// file it says "everything here came from there", which copiedDown
+		// relies on and a forced copy onto other history cannot claim.
+		if opt.Force && !opt.Dst.engine.Shared() {
+			return nil
+		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT OR REPLACE INTO legacy_imports (node_id, legacy_path, imported_at) VALUES (?, ?, ?)`,
-			opt.Dst.self, opt.SourceLabel, unix(time.Now()))
+			opt.Dst.self, opt.SourceLabel, unix(im.started))
 		return err
 	})
 	if err != nil {
@@ -130,10 +139,16 @@ type MigrateOptions struct {
 	// SourceLabel is what the destination records as the origin (a file path,
 	// or a turso database URL). Display and bookkeeping only.
 	SourceLabel string
+	// DestLabel is what a copy FROM Dst would have recorded as its SourceLabel:
+	// how a local file that was copied down from Dst is recognized as such.
+	DestLabel string
+	// Deleted are the rules the fleet deleted, which a copy into a shared store
+	// does not bring back unless forced.
+	Deleted DeletedRules
 	// AllNodes copies every node's rows rather than the source node's own.
 	AllNodes bool
-	// Force proceeds into a destination that already holds history. It does
-	// NOT de-duplicate — see Migrate's doc comment for why it cannot.
+	// Force overrides what Migrate would refuse or leave out — see its doc
+	// comment.
 	Force bool
 }
 
@@ -155,21 +170,91 @@ type MigrateReport struct {
 // printing a bare error.
 var ErrDestinationNotEmpty = errors.New("the destination already holds hap history")
 
-// destinationHistory counts what the destination would be merged into.
+// admit decides what a copy that was not forced may write.
 //
-// The question differs by engine, and asking the wrong one is the whole hazard.
-// A SHARED turso database legitimately holds other nodes' rows, so only this
-// node's own are evidence of a previous migration; a local sqlite file belongs
-// to one machine, so ANY row is — including rows an --all-nodes copy put there
-// under other node ids, which a self-scoped count would walk straight past.
-func (im *importer) destinationHistory(tx *sql.Tx) (int, error) {
-	var n int
+// Onto a SHARED store it is never refused, but a row deleted there since this
+// file's rows were last known to be there must not come back: since is the later
+// of the last copy up and the last copy DOWN from it.
+//
+// A local sqlite file belongs to one machine, so ANY row in it is history the
+// copy would duplicate — including rows an --all-nodes copy put there under
+// other node ids, which a self-scoped count would walk straight past.
+func (im *importer) admit(tx *sql.Tx) error {
 	if im.dst.engine.Shared() {
-		err := tx.QueryRowContext(im.ctx, `SELECT count(*) FROM audit_log WHERE node_id = ?`, im.dst.self).Scan(&n)
-		return n, err
+		st, err := im.dst.sharedState(im.ctx, tx)
+		if err != nil {
+			return err
+		}
+		down, err := im.copiedDown(tx)
+		if err != nil {
+			return err
+		}
+		im.since = max(st.RecordedAt, down)
+		return nil
 	}
-	err := tx.QueryRowContext(im.ctx, `SELECT count(*) FROM audit_log`).Scan(&n)
-	return n, err
+	var held int
+	if err := tx.QueryRowContext(im.ctx, `SELECT count(*) FROM audit_log`).Scan(&held); err != nil {
+		return err
+	}
+	if held > 0 {
+		return fmt.Errorf("%w: it already holds %d audit row(s)", ErrDestinationNotEmpty, held)
+	}
+	return nil
+}
+
+// copiedDown is when the source was filled from the destination (Unix ms), 0
+// when it was not — or when the destination no longer has what was copied: one
+// recreated under the same name is a different store, and "missing there" says
+// nothing about a row. A row from before the copy tells: the oldest audit row,
+// since those are never swept, or for a machine that had none there, any of the
+// decisions, which leave only with their rule.
+func (im *importer) copiedDown(tx *sql.Tx) (int64, error) {
+	if im.destLabel == "" {
+		return 0, nil
+	}
+	var at sql.NullInt64
+	if err := im.read.QueryRowContext(im.ctx, `SELECT MAX(imported_at) FROM legacy_imports WHERE legacy_path = ?`,
+		im.destLabel).Scan(&at); err != nil || !at.Valid {
+		return 0, err
+	}
+	for _, w := range []struct {
+		table string
+		limit int
+	}{{"audit_log", 1}, {"decisions", 1000}} {
+		cols := importIdentity[w.table]
+		rows, err := im.read.QueryContext(im.ctx, `SELECT `+strings.Join(cols, ", ")+` FROM `+w.table+
+			` WHERE created_at <= ? ORDER BY id LIMIT ?`, at.Int64, w.limit)
+		if err != nil {
+			return 0, err
+		}
+		var witnesses [][]any
+		for rows.Next() {
+			vals, ptrs := make([]any, len(cols)), make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			witnesses = append(witnesses, vals)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		for _, vals := range witnesses {
+			var there bool
+			if err := tx.QueryRowContext(im.ctx, `SELECT EXISTS (SELECT 1 FROM `+w.table+` WHERE `+
+				strings.Join(cols, " = ? AND ")+` = ?)`, vals...).Scan(&there); err != nil {
+				return 0, err
+			}
+			if there {
+				return at.Int64, nil
+			}
+		}
+	}
+	return 0, nil
 }
 
 // migrateNodeScoped names the tables in the copy list whose rows belong to ONE

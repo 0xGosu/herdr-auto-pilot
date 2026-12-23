@@ -182,30 +182,15 @@ func TestMigrateToTursoRefusesACollidingNodeID(t *testing.T) {
 	}
 }
 
-// TestDestinationNotEmptyErrorOnlyPromisesAWayBackGoingToSQLite: the backup is
-// the way back from a forced copy into a local file, and NOT from one into the
-// shared database — that copy is pushed to every node, and the backup there is
-// only this machine's replica. The sqlite case is the control: a version that
-// dropped the promise in both directions would pass the turso half alone.
-func TestDestinationNotEmptyErrorOnlyPromisesAWayBackGoingToSQLite(t *testing.T) {
-	down := destinationNotEmptyError(store.ErrDestinationNotEmpty, migrateArgs{toSQLite: true})
-	if !errors.Is(down, store.ErrDestinationNotEmpty) {
-		t.Errorf("the sentinel was lost: %v", down)
+// TestDestinationNotEmptyErrorNamesTheWayBack: only a copy into a local file is
+// ever refused for its history, and the backup just taken undoes a forced one.
+func TestDestinationNotEmptyErrorNamesTheWayBack(t *testing.T) {
+	err := destinationNotEmptyError(store.ErrDestinationNotEmpty)
+	if !errors.Is(err, store.ErrDestinationNotEmpty) {
+		t.Errorf("the sentinel was lost: %v", err)
 	}
-	if !strings.Contains(down.Error(), "the backup above is the way back") {
-		t.Errorf("--to sqlite: %q should name the backup as the way back", down)
-	}
-	up := destinationNotEmptyError(store.ErrDestinationNotEmpty, migrateArgs{toSQLite: false})
-	if !errors.Is(up, store.ErrDestinationNotEmpty) {
-		t.Errorf("the sentinel was lost: %v", up)
-	}
-	if strings.Contains(up.Error(), "is the way back") {
-		t.Errorf("--to turso: %q promises a way back the backup cannot give", up)
-	}
-	for _, want := range []string{"NO way back", "every other node", "undoes none of that"} {
-		if !strings.Contains(up.Error(), want) {
-			t.Errorf("--to turso: %q does not say %q", up, want)
-		}
+	if !strings.Contains(err.Error(), "the backup above is the way back") {
+		t.Errorf("%q should name the backup as the way back", err)
 	}
 }
 
@@ -238,7 +223,7 @@ func TestPausedMigrateNoteDoesNotClaimSilenceOnTheWire(t *testing.T) {
 }
 
 // TestMigrateLibSQLRefusesWhilePausedWithoutContactingTheServer: a libsql
-// migration's copy runs on the server itself, so database.sync_paused cannot
+// migration has to read the server first, so database.sync_paused cannot
 // trim it the way it trims turso's framing pull/push — it refuses, in BOTH
 // directions, before the server is opened (the schema lease and the collision
 // check would otherwise reach it first). The unpaused control proves the

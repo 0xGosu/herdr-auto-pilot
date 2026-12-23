@@ -145,7 +145,7 @@ func runMigrate(ctx context.Context, paths config.Paths, out io.Writer, args []s
 		}
 	}
 
-	rep, err := copyBetween(ctx, paths, tursoStore, cfg.Database.TursoDatabaseURL, opt)
+	rep, err := copyBetween(ctx, paths, tursoStore, cfg.Database.TursoDatabaseURL, opt, nil)
 	if err != nil {
 		return err
 	}
@@ -166,25 +166,25 @@ func runMigrate(ctx context.Context, paths config.Paths, out io.Writer, args []s
 // shared store, in the direction opt names. sharedLabel identifies the shared
 // side in the record the copy leaves (legacy_imports).
 func copyBetween(ctx context.Context, paths config.Paths, shared *store.Store, sharedLabel string,
-	opt migrateArgs) (*store.MigrateReport, error) {
+	opt migrateArgs, deleted store.DeletedRules) (*store.MigrateReport, error) {
 	sqliteStore, err := store.Open(paths.DBPath())
 	if err != nil {
 		return nil, fmt.Errorf("open the local database: %w", err)
 	}
 	defer sqliteStore.Close()
 
-	mo := store.MigrateOptions{AllNodes: opt.allNodes, Force: opt.force}
+	mo := store.MigrateOptions{AllNodes: opt.allNodes, Force: opt.force, Deleted: deleted}
 	if opt.toSQLite {
 		mo.Src, mo.Dst = shared, sqliteStore
 		mo.SourceLabel = sharedLabel
 	} else {
 		mo.Src, mo.Dst = sqliteStore, shared
-		mo.SourceLabel = paths.DBPath()
+		mo.SourceLabel, mo.DestLabel = paths.DBPath(), sharedLabel
 	}
 	rep, err := store.Migrate(ctx, mo)
 	if err != nil {
 		if errors.Is(err, store.ErrDestinationNotEmpty) {
-			return nil, destinationNotEmptyError(err, opt)
+			return nil, destinationNotEmptyError(err)
 		}
 		return nil, err
 	}
@@ -215,16 +215,20 @@ func resolveMigrateShared(opt migrateArgs, cfg config.Config) (string, error) {
 	}
 }
 
-// runMigrateLibSQL is runMigrate against a libsql server. It differs from the
-// turso path in what there is NOT: no local replica to back up (the server is
-// the only copy — it is said so, not implied) and no pull or push to frame the
-// copy (every statement already runs on the server).
+// runMigrateLibSQL is runMigrate against a libsql server. The two directions
+// take different routes.
 //
-// That is also why database.sync_paused REFUSES here rather than trimming the
-// command the way it does under turso: the copy itself is the round trip, in
-// both directions, so there is nothing optional left to skip. The refusal comes
-// before the server is opened — the schema lease and the collision check below
-// would otherwise reach it before anything was refused.
+// Copying OUT reads the server directly, so it takes what the fleet has rather
+// than what this node last pulled.
+//
+// Copying IN goes through this node's local replica (migrateIntoReplica), as
+// the daemon's own import does. Written straight to the server it was one
+// transaction paying a round trip per row, and sqld ends a transaction after
+// about five seconds (TRANSACTION_TIMEOUT): a real history never fitted.
+//
+// database.sync_paused REFUSES here rather than trimming the command the way it
+// does under turso: both directions have to read the server first, to know what
+// is already there. The refusal comes before the server is contacted.
 func runMigrateLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, out io.Writer, opt migrateArgs) error {
 	if cfg.Database.LibSQLURL == "" {
 		return errors.New("database.libsql_url is not set, so there is no shared database to copy to or from.\n" +
@@ -232,24 +236,25 @@ func runMigrateLibSQL(ctx context.Context, paths config.Paths, cfg config.Config
 	}
 	if cfg.Database.SyncPaused {
 		return errors.New("database.sync_paused is on, and a libsql migration IS a conversation with the server:\n" +
-			"the copy runs as one transaction on the server itself, in either direction, so there is no\n" +
+			"it has to read what is already there before it copies, in either direction, so there is no\n" +
 			"local-only part to do while paused. Nothing was copied and the server was not contacted.\n" +
 			"Lift the pause for the migration, then set it again if you want:\n" +
 			"    hap config set database.sync_paused false")
 	}
-	if opt.toSQLite && cfg.Database.IsLibSQL() {
+	if !opt.toSQLite {
+		return migrateIntoReplica(ctx, paths, cfg, out, opt)
+	}
+	if cfg.Database.IsLibSQL() {
 		fmt.Fprintln(out, "note: this copies the libsql SERVER's rows. Changes this node made while it could not "+
 			"reach the server, and has not pushed yet, are only in its local replica — start the daemon and let it "+
 			"sync first if there may be any")
 	}
-	if opt.toSQLite {
-		backup, err := backupBeforeMigrate(paths.DBPath())
-		if err != nil {
-			return err
-		}
-		if backup != "" {
-			fmt.Fprintf(out, "backed up the destination to %s\n", backup)
-		}
+	backup, err := backupBeforeMigrate(paths.DBPath())
+	if err != nil {
+		return err
+	}
+	if backup != "" {
+		fmt.Fprintf(out, "backed up the destination to %s\n", backup)
 	}
 	ldb, err := libsql.Open(ctx, libsql.Options{URL: cfg.Database.LibSQLURL, AuthToken: cfg.Database.LibSQLToken()})
 	if err != nil {
@@ -273,19 +278,7 @@ func runMigrateLibSQL(ctx context.Context, paths config.Paths, cfg config.Config
 	if err := turso.PrepareSharedSchema(ctx, ldb, shared, time.Now); err != nil {
 		return fmt.Errorf("prepare the shared database's schema: %w", err)
 	}
-	if err := refuseNodeBitsCollision(ctx, shared, opt, paths.StateDir); err != nil {
-		return err
-	}
-	if !opt.toSQLite {
-		// Said BEFORE the copy, because it is a cost the operator may want to
-		// schedule: the copy is one transaction, one round trip per row, and
-		// the server holds its write lock for all of it.
-		fmt.Fprintf(out, "copying into the libsql server at %s (round trip ~%s): the copy is ONE transaction\n"+
-			"costing about one round trip per row, and other nodes' writes wait on it until it commits.\n"+
-			"The server is not backed up by this command.\n\n",
-			libsql.NormalizeURL(cfg.Database.LibSQLURL), ldb.ProbeRTT().Round(time.Millisecond))
-	}
-	rep, err := copyBetween(ctx, paths, shared, libsql.NormalizeURL(cfg.Database.LibSQLURL), opt)
+	rep, err := copyBetween(ctx, paths, shared, libsql.NormalizeURL(cfg.Database.LibSQLURL), opt, nil)
 	var expired *libsql.StreamClosedError
 	if errors.As(err, &expired) {
 		// The copy is one transaction; the server dropped its stream (sqld
@@ -299,6 +292,85 @@ func runMigrateLibSQL(ctx context.Context, paths config.Paths, cfg config.Config
 	}
 	// A paused config never reaches here (refused above), so there is no
 	// skipped round trip for the report to account for.
+	printMigrateReport(out, rep, opt, false)
+	return nil
+}
+
+// migrateIntoReplica copies the local file into the shared store through this
+// node's libsql replica: one local transaction, then the replica's own push —
+// small server transactions, resumed where they stopped. Whatever is cut short,
+// running the command again (or starting the daemon) finishes it: the copy
+// recognizes its own rows, and what was not pushed waits in the replica.
+func migrateIntoReplica(ctx context.Context, paths config.Paths, cfg config.Config, out io.Writer, opt migrateArgs) error {
+	nodeID, err := store.LoadNodeID(paths.StateDir)
+	if err != nil {
+		return err
+	}
+	db, err := openLibSQL(ctx, paths, cfg, nodeID, nil)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	shared, err := store.OpenDB(db.DB(), store.Options{
+		NodeID: nodeID, Engine: store.EngineLibSQL,
+		IDs:     store.NewTimeOrderedIDs(store.NodeBits(nodeID), nil),
+		Migrate: true, AgentLockDir: filepath.Join(paths.StateDir, "agent-automation-locks"),
+	})
+	if err != nil {
+		return err
+	}
+	defer shared.Close()
+	if err := db.Prepare(ctx); err != nil {
+		return err
+	}
+	// Seeds a new replica, or brings an existing one up to date: what is
+	// already on the server decides whether the copy may run at all.
+	if err := catchUp(ctx, db, shared); err != nil {
+		return fmt.Errorf("read the shared database: %w", err)
+	}
+	noteReplicaServer(paths, cfg)
+	if err := refuseNodeBitsCollision(ctx, shared, opt, paths.StateDir); err != nil {
+		return err
+	}
+	url := libsql.NormalizeURL(cfg.Database.LibSQLURL)
+	fmt.Fprintf(out, "copying into the libsql server at %s, through this machine's replica\n"+
+		"(the rows of your local sqlite database stay as they are; the server is not backed up by this command)\n\n", url)
+	deleted, err := db.DeletedRules(ctx)
+	if err != nil {
+		return err
+	}
+	// A forced copy is the operator overruling a deletion, which only a rule
+	// that counts as written now can do.
+	var rep *store.MigrateReport
+	if err := db.ImportRows(ctx, !opt.force, func() (err error) {
+		rep, err = copyBetween(ctx, paths, shared, url, opt, deleted)
+		return err
+	}); err != nil {
+		return err
+	}
+	const resume = "Nothing is lost: the rows are in this machine's replica. Run this command again, or start\n" +
+		"the daemon (`hap daemon --ensure`) under database.engine libsql, and the upload goes on from there"
+	for {
+		if err := db.Push(); err != nil {
+			return fmt.Errorf("the copy succeeded but uploading it to the server stopped part way: %w\n%s", err, resume)
+		}
+		if !db.Backlog() {
+			break
+		}
+		if left, err := db.Pending(ctx); err == nil {
+			fmt.Fprintf(out, "uploading: %d changes left\n", left)
+		}
+	}
+	left, err := db.Pending(ctx)
+	if err != nil {
+		return err
+	}
+	if left > 0 {
+		return fmt.Errorf("the server did not take %d of the copied changes (it may lack a table this build has).\n%s", left, resume)
+	}
+	if err := os.Remove(filepath.Join(paths.LibSQLDir(), importOwedFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	printMigrateReport(out, rep, opt, false)
 	return nil
 }
@@ -489,31 +561,12 @@ func refuseNodeBitsCollision(ctx context.Context, st *store.Store, opt migrateAr
 		label, other.ID, filepath.Join(stateDir, store.NodeIDFile))
 }
 
-// destinationNotEmptyError explains a refused copy into a destination that
-// already holds history, and what --force would cost — which depends on the
-// DIRECTION, and getting it wrong is the hazard.
-//
-// Going to sqlite the destination is one local file and the pre-migrate backup
-// really is the way back. Going to turso the backup is of this machine's local
-// REPLICA, while the copy is pushed to Turso Cloud and folded in by every peer
-// on its next pull, so a duplicated history is the fleet's and no local file
-// restores it. Pointing an operator at that backup there is what makes --force
-// look recoverable in exactly the direction where it is not.
-func destinationNotEmptyError(err error, opt migrateArgs) error {
-	const head = "%w.\nThe copy re-allocates every id, so running it twice would duplicate every row\n" +
-		"rather than merging. Start from an empty destination, or pass --force if you\n" +
-		"have decided the duplication is acceptable"
-	if opt.toSQLite {
-		return fmt.Errorf(head+" (the backup above is the way back)", err)
-	}
-	if opt.shared == config.EngineLibSQL {
-		return fmt.Errorf(head+".\nGoing to libsql there is NO way back: a forced copy is written straight to the\n"+
-			"server every node reads, and this command takes no backup of it", err)
-	}
-	return fmt.Errorf(head+".\nGoing to turso there is NO way back: a forced copy is published to Turso Cloud\n"+
-		"(immediately, or on the first push after database.sync_paused is lifted) and\n"+
-		"every other node pulls the duplicates in. The backup above is only this machine's\n"+
-		"local replica, and restoring it undoes none of that", err)
+// destinationNotEmptyError explains a copy refused because the local file it
+// goes into already has history.
+func destinationNotEmptyError(err error) error {
+	return fmt.Errorf("%w.\nThe copy re-allocates every id, so running it twice would duplicate every row\n"+
+		"rather than merging. Start from an empty destination, or pass --force if you\n"+
+		"have decided the duplication is acceptable (the backup above is the way back)", err)
 }
 
 // pausedMigrateNote is the report's account of what database.sync_paused

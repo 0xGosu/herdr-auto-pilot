@@ -265,28 +265,31 @@ func openLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, node
 // over the fleet's rows. The wait is unbounded for the reason openTurso's is:
 // a node with none of the fleet's rules would act on nothing it has learned,
 // and the heartbeat is what tells `hap status` what it is waiting for.
+//
+// seeded reports that the server handed its rows over in THIS call, so the
+// replica is current — which a replica seeded on an earlier start is not.
 func prepareLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, db *libsqlreplica.DB,
-	st *store.Store, startedAt time.Time) error {
+	st *store.Store, startedAt time.Time) (seeded bool, err error) {
 	if err := st.Migrate(); err != nil {
-		return err
+		return false, err
 	}
 	if err := db.Prepare(ctx); err != nil {
-		return err
+		return false, err
 	}
 	var firstFailure time.Time
 	attempts := 0
 	for {
 		ok, err := db.Bootstrapped(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if ok {
-			return nil
+			return false, nil
 		}
 		err = db.Bootstrap(ctx)
 		if err == nil {
 			slog.Info("libsql: seeded the local replica from the server", "path", db.Path())
-			return nil
+			return true, nil
 		}
 		now := time.Now()
 		if firstFailure.IsZero() {
@@ -303,7 +306,7 @@ func prepareLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, d
 		})
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(cfg.Database.SyncInterval()):
 		}
 	}

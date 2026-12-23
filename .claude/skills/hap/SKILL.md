@@ -465,10 +465,20 @@ hap daemon --restart
 - `hap status` shows `fleet sync: libsql — ok (last pull …, last push …, N unpushed)`.
   If `N unpushed` grows while the line says `DEGRADED` or `ISOLATED`, local
   changes are queued and go on the next push that reaches the server.
-- The local database is **never imported automatically**. With the daemon
-  stopped, run `hap migrate --to libsql` (it writes straight to the server, and
-  every replica picks the rows up). `hap migrate --to sqlite --from libsql`
-  goes back, and copies the SERVER's rows.
+- **The local sqlite database is imported on the first start, once**, into the
+  replica, and uploaded in the background: watch `N unpushed` in `hap status`
+  fall to 0. Do not delete `<state>/libsql/` before it does — the rest of the
+  upload is only there (the next start then resumes from the local file).
+  Same rows carried and left behind as under turso (above). None of the file's rows change.
+- Not imported unasked: a machine that already has its own history in the shared
+  store. With the daemon stopped, `hap migrate --to libsql` adds it; running it
+  again adds only what the local file gained since. Rows already there are
+  recognized by content, so nothing is duplicated — also when the file was itself
+  copied down from there. `--force` additionally puts back rows (rules, …) that
+  were deleted there after the first copy.
+- An import that could not run (server unreachable, `sync_paused`, unreadable
+  local file) is retried on the next daemon start; the log says why.
+- `hap migrate --to sqlite --from libsql` goes back, and copies the SERVER's rows.
 - Same schema as turso: a Turso Cloud database can be served by either engine.
 
 ## several machines (fleet)

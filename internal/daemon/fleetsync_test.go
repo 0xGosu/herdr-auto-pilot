@@ -29,7 +29,11 @@ type fakeFleetSync struct {
 	// it. pushFails makes that many Pushes fail first.
 	pending   int64
 	pushFails int
+	// slices makes that many further Pushes report a backlog.
+	slices atomic.Int32
 }
+
+func (f *fakeFleetSync) Backlog() bool { return f.slices.Add(-1) >= 0 }
 
 func (f *fakeFleetSync) Pull() (bool, error) {
 	f.pulls.Add(1)
@@ -535,5 +539,24 @@ func TestFleetSyncRetriesAFailedPushOnThePullCadence(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return sync.pulls.Load() >= 5 })
 	if got := sync.pushes.Load(); got != settled {
 		t.Fatalf("%d further pushes after the owed one was paid", got-settled)
+	}
+}
+
+// TestFleetSyncDrainsABacklogInSlices: a Push that stopped with more to send is
+// followed by another without waiting for a write or a pull tick, and by none
+// once the backlog is gone.
+func TestFleetSyncDrainsABacklogInSlices(t *testing.T) {
+	sync := &fakeFleetSync{pending: 9}
+	sync.slices.Store(3)
+	h := newHarnessCore(t, "", nil, &fakeLLM{}, &fakeLLM{}, nil, func(o *Options) {
+		o.FleetSync = sync
+		o.FleetEngine = "libsql"
+		o.FleetSyncInterval = time.Hour
+	})
+	defer h.stop()
+	waitFor(t, 5*time.Second, func() bool { return sync.pushes.Load() >= 4 })
+	time.Sleep(200 * time.Millisecond)
+	if got := sync.pushes.Load(); got > 6 {
+		t.Fatalf("%d pushes for a backlog of 4 slices: it never stops", got)
 	}
 }

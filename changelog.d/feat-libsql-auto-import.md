@@ -1,0 +1,7 @@
+- Added an automatic, one-time import of an existing local sqlite database when the `libsql` engine first starts: rules, decisions, audit history, corrections, agent names and `database` task lists join the shared database, uploaded in the background in small batches that resume if cut short. The local file is kept; move `herd-auto-prompter.db` away before the first start to keep its history private.
+- Fixed `hap migrate --to libsql` failing with `TRANSACTION_TIMEOUT` on any sizeable history: it now goes through this machine's replica instead of one long transaction on the server.
+- Changed `hap migrate` into a shared database (turso or libsql) to be safe to repeat: a second run adds only what the local file gained since, rows already there are recognized by content, and `--force` there now means "also put back what was deleted since".
+- Fixed history copied into a shared database counting as newer than what other machines did since, so an old pause or a decision from before a rule was reset could take effect again.
+- Fixed a libsql push of many large rows failing for good on a slow link: each push now carries about 512 KiB.
+- Fixed `hap clear-data` under a shared database letting a later start import the erased history back from the old local file.
+- Changed the libsql upload of a large backlog to run in slices of about 10 seconds, so the machine keeps receiving other nodes' changes, honours `database.sync_paused` and shows a moving "N unpushed" meanwhile.

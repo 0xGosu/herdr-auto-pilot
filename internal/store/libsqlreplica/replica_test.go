@@ -54,13 +54,19 @@ func prepareServer(id string) func(context.Context, *libsql.DB) error {
 // WITHOUT seeding it.
 func openNode(t *testing.T, srv *hranafake.Server, id string) *node {
 	t.Helper()
+	return openNodeOn(t, libsql.Options{URL: "https://fake.invalid", Transport: srv}, id)
+}
+
+// openNodeOn is openNode on any server.
+func openNodeOn(t *testing.T, remote libsql.Options, id string) *node {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hap.db")
 	n := &node{id: id}
 	r, err := libsqlreplica.Open(ctx, libsqlreplica.Options{
 		Path: path, DSN: store.SQLiteDSN(path), NodeID: id,
-		Remote:        libsql.Options{URL: "https://fake.invalid", Transport: srv},
+		Remote:        remote,
 		OnWrite:       func() { n.writes++ },
 		PrepareServer: prepareServer(id),
 	})
@@ -102,8 +108,13 @@ func (n *node) exec(t *testing.T, q string, args ...any) {
 
 func (n *node) push(t *testing.T) {
 	t.Helper()
-	if err := n.r.Push(); err != nil {
-		t.Fatalf("%s push: %v", n.id, err)
+	for {
+		if err := n.r.Push(); err != nil {
+			t.Fatalf("%s push: %v", n.id, err)
+		}
+		if !n.r.Backlog() {
+			return
+		}
 	}
 }
 

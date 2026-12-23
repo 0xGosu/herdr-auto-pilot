@@ -489,11 +489,13 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 			return err
 		}
 		defer st.Close()
-		if rdb, ok := tdb.(*libsqlreplica.DB); ok {
+		rdb, isReplica := tdb.(*libsqlreplica.DB)
+		seededNow := false
+		if isReplica {
 			// The replica is a local file this daemon alone migrates; the
 			// SERVER's schema goes through the lease when the server is first
 			// reached (openLibSQL's PrepareServer).
-			if err := prepareLibSQL(ctx, paths, bootCfg, rdb, st, time.Now()); err != nil {
+			if seededNow, err = prepareLibSQL(ctx, paths, bootCfg, rdb, st, time.Now()); err != nil {
 				return fmt.Errorf("%s: prepare the local replica: %w", engine, err)
 			}
 		} else if err := turso.PrepareSharedSchema(ctx, tdb, st, time.Now); err != nil {
@@ -514,13 +516,11 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 				"never written to the shared store (its rows would otherwise stay filed under the old id)",
 				engine, label, other.ID, filepath.Join(paths.StateDir, store.NodeIDFile))
 		}
-		if engine == store.EngineLibSQL {
-			// Never automatic under libsql: the copy is ONE transaction paying a
-			// server round trip per row, holding the server's write lock (every
-			// other node's writes wait) for as long as that takes. The operator
-			// runs it deliberately, with the daemon stopped.
-			noteLegacyStoreNotImported(paths)
-		} else if err := importLegacyStore(ctx, paths, st); err != nil {
+		// Before anything is written or served: the import is decided on whether
+		// this node has a history in the shared store yet.
+		if isReplica {
+			importIntoReplica(ctx, paths, bootCfg, rdb, st, seededNow)
+		} else if err := importLegacyStore(ctx, paths, bootCfg, st); err != nil {
 			slog.Warn("turso: importing the local sqlite database failed; continuing without it", "error", err)
 		}
 		storeSocket = paths.StoreSocketPath()
@@ -671,8 +671,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 		MatchIndexDir: filepath.Join(paths.StateDir, "match-index"),
 		StateDir:      paths.StateDir,
 		// The shared database's sync engine and its write signal (both nil
-		// under sqlite, and the loop never runs; the write signal is nil under
-		// libsql too, which has nothing to push).
+		// under sqlite, and the loop never runs).
 		FleetSync:         fleet,
 		FleetEngine:       string(fleetEngine),
 		FleetSyncInterval: bootCfg.Database.SyncInterval(),

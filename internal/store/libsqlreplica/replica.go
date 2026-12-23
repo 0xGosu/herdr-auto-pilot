@@ -67,7 +67,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var _ ports.FleetSyncPort = (*DB)(nil)
+var (
+	_ ports.FleetSyncPort   = (*DB)(nil)
+	_ ports.PushBacklogPort = (*DB)(nil)
+)
 
 // Options configures Open.
 type Options struct {
@@ -110,6 +113,10 @@ type DB struct {
 
 	remoteOpts libsql.Options
 	prepare    func(ctx context.Context, remote *libsql.DB) error
+
+	pushBudget time.Duration
+	backlog    atomic.Bool
+	carried    atomic.Bool
 
 	// syncMu serializes Push, Pull and a re-seed (see the package doc).
 	syncMu sync.Mutex
@@ -165,7 +172,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	remote := opts.Remote
 	remote.OnWrite = nil
 	d := &DB{path: opts.Path, nodeID: opts.NodeID, now: now, raw: raw,
-		remoteOpts: remote, prepare: opts.PrepareServer}
+		remoteOpts: remote, prepare: opts.PrepareServer, pushBudget: pushBudget}
 	d.exec = sqlbridge.NewExecutor(raw, opts.OnWrite)
 	d.db = sqlbridge.OpenGated(d.exec, 2)
 	return d, nil
@@ -356,6 +363,7 @@ func (d *DB) checkServerIdentity(ctx context.Context, r *libsql.DB) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, q := range []string{`DELETE FROM hap_outbox`, `DELETE FROM hap_clock`, `DELETE FROM hap_sync_state`,
+		`DELETE FROM hap_imported`,
 		`UPDATE hap_hlc SET off = 0`} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err

@@ -1441,7 +1441,7 @@ func buildCommands() {
 				{Name: "--to", Arg: "ENGINE", Desc: "required: `sqlite` copies the shared database into this machine's local file; `turso` or `libsql` copies the local file into that shared database"},
 				{Name: "--from", Arg: "ENGINE", Desc: "with `--to sqlite`: which shared database to copy out of, `turso` or `libsql`. Defaults to the configured engine, else whichever one has a URL set"},
 				{Name: "--all-nodes", Desc: "with `--to sqlite`: copy EVERY node's rows, not just this machine's. For consolidating a herd that is being retired — they arrive stamped as THIS machine's, so a herdr pane id that repeats on every machine collapses into one agent, and two machines' agent names collide (the second is dropped)"},
-				{Name: "--force", Desc: "copy into a destination that already holds history. It does NOT merge: every id is re-allocated, so a second run duplicates every row. Going to a shared database the duplicates reach every node and no local backup undoes them"},
+				{Name: "--force", Desc: "with `--to sqlite`: copy into a local file that already has history, duplicating it. Into a shared database, which never duplicates, it also puts back what was deleted there since the last copy — on every node, and no local backup undoes that"},
 			},
 			Details: "Switching `database.engine` does not move anything — it points hap at a different\n" +
 				"database, and the old one's history stays where it is. This is how the data\n" +
@@ -1452,7 +1452,9 @@ func buildCommands() {
 				"What comes over: learned signatures with their embeddings and snapshots, decisions,\n" +
 				"the audit log, corrections, kill history, agent names and rate state, task handouts\n" +
 				"and reservations. Ids are re-allocated by the destination and every cross reference\n" +
-				"is remapped, so `hap audit` history and the learning floor survive the move.\n\n" +
+				"is remapped, so `hap audit` history and the learning floor survive the move.\n" +
+				"Into a shared database a row's id comes from when it was written, so old history\n" +
+				"stays older than what other machines did since, and a repeated copy adds only what is new.\n\n" +
 				"What does not: in-flight rows — pending LLM requests and decisions, queued agent\n" +
 				"actions, and the roster, which is republished within a minute. An answer decided\n" +
 				"against a screen from before the switch is not one to deliver afterwards.\n\n" +
@@ -1466,21 +1468,21 @@ func buildCommands() {
 				"the first survives. Use it to consolidate a herd you are retiring, not to keep\n" +
 				"several live machines' histories side by side.\n\n" +
 				"The destination is copied aside first (`<database>.pre-migrate-<stamp>.bak`), and a\n" +
-				"destination that already holds history is refused unless you pass --force.\n" +
+				"copy into a local file that already has history is refused unless you pass --force,\n" +
+				"since it would duplicate it. Into a shared database, rows already there are\n" +
+				"recognized by content and never duplicated.\n" +
 				"With `--to turso` that backup is only this machine's local replica: the copy is\n" +
-				"pushed to Turso Cloud and pulled by every node, so a forced duplicate cannot be\n" +
-				"rolled back from it. With `--to libsql` the rows go\n" +
-				"straight to the server, which this command does not back up. The copy is ONE\n" +
-				"transaction paying a server round trip per row, and other nodes' writes wait on it\n" +
-				"until it commits: run it before the other machines join, or when the herd is quiet.\n" +
-				"The libsql engine never imports the local database on its own (turso does, once).\n" +
-				"Both directions go through the libsql SERVER, not this node's local replica: every\n" +
-				"node's replica picks the rows up from the server's change log, and `--to sqlite`\n" +
-				"copies what the server has — let a node that was offline sync first.\n\n" +
+				"pushed to Turso Cloud and pulled by every node, so it cannot be\n" +
+				"rolled back from it. With `--to libsql` there is no\n" +
+				"backup: the rows go into this machine's replica and are uploaded in small batches\n" +
+				"other nodes can write between. If that is cut short, run it again or start the daemon.\n" +
+				"Both shared engines import the local database on their own the first time they start,\n" +
+				"so this is for a machine that already has a history there. `--to sqlite` copies what\n" +
+				"the libsql SERVER has — let a node that was offline sync first.\n\n" +
 				"database.sync_paused is honoured for both engines. Under turso the pull before a\n" +
 				"copy out and the push after a copy in are skipped (the schema check still pulls\n" +
-				"once). Under libsql the copy itself runs on the server, so there is nothing\n" +
-				"optional to skip: the command REFUSES while paused, before contacting the server.\n\n" +
+				"once). Under libsql the server has to be read before anything is copied,\n" +
+				"so the command REFUSES while paused, before contacting it.\n\n" +
 				"Nothing switches engines: run `hap config set database.engine <engine>` and\n" +
 				"`hap daemon --ensure` when the copy reports what you expected.",
 			Examples: []string{"hap migrate --to sqlite", "hap config set database.engine sqlite", "hap daemon --ensure"},
