@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/store/libsql"
@@ -41,6 +43,9 @@ const (
 	maxPullRounds = 20
 	// seedPage is the page size of a bootstrap's table copy.
 	seedPage = 1000
+	// seedWorkers is how many tables a seed downloads at once. Most of a page is
+	// the wait for a far server, and more at once would mostly share the link.
+	seedWorkers = 4
 	// cursorPublishEvery throttles this node's cursor on the server: every
 	// publish is a write, and each write moves the replication index an
 	// online libsql node polls.
@@ -490,7 +495,7 @@ func (d *DB) pullOnce(ctx context.Context, r *libsql.DB, tables map[string]*tabl
 			}
 			acts = append(acts, a)
 		}
-		m, err := applyMerges(ctx, tx, acts, pending)
+		m, err := applyMerges(ctx, tx, acts, pending, nil)
 		if err != nil {
 			return err
 		}
@@ -578,6 +583,7 @@ func (d *DB) setFloor(ctx context.Context, floor int64) error {
 func (d *DB) Bootstrap(ctx context.Context) error {
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
+	d.progress(SeedProgress{Phase: SeedConnecting})
 	r, tables, err := d.remoteDB(ctx)
 	if err != nil {
 		return err
@@ -599,6 +605,12 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 	// log entirely (every live cursor had read it), and a head of 0 under a
 	// non-zero floor would read as "fell behind" on every pull — a full
 	// re-seed per tick, forever.
+	replicated := make([]*table, 0, len(tables))
+	for _, t := range sortedTables(tables) {
+		if len(t.remote) > 0 {
+			replicated = append(replicated, t)
+		}
+	}
 	sent := time.Now()
 	head, err := r.Batch(ctx, []libsql.Statement{
 		{SQL: `SELECT MAX(
@@ -615,39 +627,36 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 	}
 	cursor, _ := head[0].Rows[0][0].(int64)
 	floor, _ := head[1].Rows[0][0].(int64)
-	type page struct {
-		t    *table
-		rows [][]any
+	// For the progress report alone, and apart from the reads above: counting
+	// takes the server time that would pass for a clock difference.
+	ask := []libsql.Statement{{SQL: `SELECT COUNT(*) FROM hap_clock`}}
+	for _, t := range replicated {
+		ask = append(ask, libsql.Statement{SQL: `SELECT COUNT(*) FROM ` + ident(t.name)})
 	}
-	var pages []page
-	for _, t := range sortedTables(tables) {
-		if len(t.remote) == 0 {
-			continue
-		}
-		q := `SELECT rowid AS "hap_rowid", ` + identList(t.shared()) + ` FROM ` + ident(t.name) +
-			` WHERE rowid > ? ORDER BY rowid LIMIT ?`
-		var after int64
-		for {
-			res, err := r.Batch(ctx, []libsql.Statement{{SQL: q, Args: []any{after, int64(seedPage)}}})
-			if err != nil {
-				return fmt.Errorf("libsql: copy %s: %w", t.name, err)
-			}
-			rows := res[0].Rows
-			for _, row := range rows {
-				after, _ = row[0].(int64)
-			}
-			if len(rows) > 0 {
-				trimmed := make([][]any, len(rows))
-				for i, row := range rows {
-					trimmed[i] = row[1:]
-				}
-				pages = append(pages, page{t, trimmed})
-			}
-			if len(rows) < seedPage {
-				break
-			}
-		}
+	counted, err := r.Batch(ctx, ask)
+	if err != nil {
+		slog.Warn("libsql: counting the shared rows failed; copying without a total", "error", err)
 	}
+	var total int64
+	for _, c := range counted {
+		n, _ := c.Rows[0][0].(int64)
+		total += n
+	}
+	slog.Info("libsql: copying the shared database to this machine", "rows", total, "tables", len(replicated))
+	copied := &seedCount{report: d.progress, phase: SeedCopying, total: total, passes: 1}
+	pages, err := copyTables(ctx, r, replicated, seedWorkers, copied)
+	if err != nil && ctx.Err() == nil {
+		// Downloads that share a slow link can each outlast the request timeout
+		// where one at a time would not.
+		slog.Warn("libsql: downloading several tables at once failed; trying one at a time", "error", err)
+		copied.reset()
+		pages, err = copyTables(ctx, r, replicated, 1, copied)
+	}
+	if err != nil {
+		return err
+	}
+	// Only after every table: a clock read before its row would call a row that
+	// changed in between current when it is not.
 	// Every clock the server holds, grouped by key.
 	clocks := map[string][][]any{}
 	var after int64
@@ -663,6 +672,7 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 			pk, _ := row[2].(string)
 			clocks[tbl+"\x00"+pk] = append(clocks[tbl+"\x00"+pk], row[3:])
 		}
+		copied.add(len(res[0].Rows))
 		if len(res[0].Rows) < seedPage {
 			break
 		}
@@ -675,8 +685,12 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 	err = d.applyTx(ctx, func(tx *sql.Tx, pending pendingFunc) error {
 		var acts []mergeAct
 		onServer := map[string]bool{}
+		// Every row is planned, written and has its clocks recorded.
+		saved := &seedCount{report: d.progress, phase: SeedSaving, total: rowCount(pages), passes: 3}
+		saved.reset()
 		for _, p := range pages {
 			for _, row := range p.rows {
+				saved.add(1)
 				key := keyOf(p.t, p.t.shared(), row)
 				onServer[canonKey(p.t.name, key)] = true
 				pk, err := localKeyText(ctx, tx, key)
@@ -713,7 +727,7 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 				acts = append(acts, a)
 			}
 		}
-		if _, err := applyMerges(ctx, tx, acts, pending); err != nil {
+		if _, err := applyMerges(ctx, tx, acts, pending, saved.add); err != nil {
 			return err
 		}
 		for _, t := range sortedTables(tables) {
@@ -748,6 +762,120 @@ func (d *DB) reseed(ctx context.Context, r *libsql.DB, tables map[string]*table)
 		slog.Warn("libsql: publishing this node's change-log cursor failed", "error", err)
 	}
 	return nil
+}
+
+// seedReportEvery is how many rows pass between progress reports.
+const seedReportEvery = 100
+
+// seedRows is one downloaded page of a table.
+type seedRows struct {
+	t    *table
+	rows [][]any
+}
+
+func rowCount(pages []seedRows) (n int64) {
+	for _, p := range pages {
+		n += int64(len(p.rows))
+	}
+	return n
+}
+
+// seedCount adds up one phase's rows and reports the sum. A phase that goes over
+// its rows more than once counts each of the passes.
+type seedCount struct {
+	report func(SeedProgress)
+	phase  SeedPhase
+	total  int64 // 0 when unknown
+	passes int64
+
+	mu       sync.Mutex
+	counted  int64
+	reported int64 // counted, at the last report
+}
+
+func (c *seedCount) add(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counted += int64(n)
+	last := c.counted-int64(n) < c.total*c.passes && c.counted >= c.total*c.passes
+	if !last && c.counted-c.reported < seedReportEvery {
+		return
+	}
+	c.reported = c.counted
+	done := c.counted / c.passes
+	if c.total > 0 {
+		done = min(done, c.total) // rows written since they were counted
+	}
+	c.report(SeedProgress{Phase: c.phase, Done: done, Total: c.total})
+}
+
+func (c *seedCount) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counted, c.reported = 0, 0
+	c.report(SeedProgress{Phase: c.phase, Total: c.total})
+}
+
+// copyTables downloads tables whole, workers of them at a time, and returns
+// their pages in the order the tables were given. The first failure stops the
+// rest and is returned once they have stopped.
+func copyTables(ctx context.Context, r *libsql.DB, tables []*table, workers int, count *seedCount) ([]seedRows, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	pages := make([][]seedRows, len(tables))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(workers, len(tables)) {
+		wg.Go(func() {
+			for i := range next {
+				p, err := copyTable(ctx, r, tables[i], count)
+				if err != nil {
+					cancel(fmt.Errorf("libsql: copy %s: %w", tables[i].name, err))
+					return
+				}
+				pages[i] = p
+			}
+		})
+	}
+feed:
+	for i := range tables {
+		select {
+		case next <- i:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(next)
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return slices.Concat(pages...), nil
+}
+
+// copyTable downloads one table page by page.
+func copyTable(ctx context.Context, r *libsql.DB, t *table, count *seedCount) (pages []seedRows, err error) {
+	q := `SELECT rowid AS "hap_rowid", ` + identList(t.shared()) + ` FROM ` + ident(t.name) +
+		` WHERE rowid > ? ORDER BY rowid LIMIT ?`
+	var after int64
+	for {
+		res, err := r.Batch(ctx, []libsql.Statement{{SQL: q, Args: []any{after, int64(seedPage)}}})
+		if err != nil {
+			return nil, err
+		}
+		rows := res[0].Rows
+		for i, row := range rows {
+			after, _ = row[0].(int64)
+			rows[i] = row[1:]
+		}
+		if len(rows) > 0 {
+			pages = append(pages, seedRows{t, rows})
+			count.add(len(rows))
+		}
+		if len(rows) < seedPage {
+			return pages, nil
+		}
+	}
 }
 
 // refreshRemote re-resolves the server's columns and logs any table that has

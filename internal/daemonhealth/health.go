@@ -74,6 +74,9 @@ type Health struct {
 	// FleetSync is the shared database's sync state under the turso engine;
 	// absent under the local engine and on older daemons.
 	FleetSync *FleetSyncHealth `json:"fleet_sync,omitempty"`
+	// Startup is set only while the daemon is still opening a shared database:
+	// it holds the lock and beats, but watches nothing and serves no store.
+	Startup *StartupProgress `json:"startup,omitempty"`
 	// Orchestrator is the full-self-prompting orchestrator session's trouble:
 	// a start that keeps failing, or a brief held by a claude prompt only the
 	// operator should answer. Absent when the feature is off or all is well
@@ -185,10 +188,13 @@ type FleetSyncHealth struct {
 	// ISOLATED teaches an operator to ignore the banner that tells them about
 	// a real outage. The timestamps and LastError below are whatever they were
 	// when the pause began — rendered as history by Line, never as a fault.
-	Paused      bool      `json:"paused,omitempty"`
-	LastPullAt  time.Time `json:"last_pull_at,omitempty"`
-	LastPushAt  time.Time `json:"last_push_at,omitempty"`
-	PendingOps  int64     `json:"pending_ops,omitempty"`
+	Paused     bool      `json:"paused,omitempty"`
+	LastPullAt time.Time `json:"last_pull_at,omitempty"`
+	LastPushAt time.Time `json:"last_push_at,omitempty"`
+	PendingOps int64     `json:"pending_ops,omitempty"`
+	// UploadTotal is the most that waited since nothing did last, which is what
+	// makes PendingOps a progress (Upload).
+	UploadTotal int64     `json:"upload_total,omitempty"`
 	Revision    string    `json:"revision,omitempty"`
 	LastError   string    `json:"last_error,omitempty"`
 	LastErrorAt time.Time `json:"last_error_at,omitempty"`
@@ -314,8 +320,13 @@ func (f *FleetSyncHealth) Line(now time.Time) string {
 			f.Engine, state, f.IsolatedFor(now).Round(time.Second), f.ConsecutiveFailures, f.LastError,
 			ago(f.LastPullAt), ago(f.LastPushAt), f.PendingOps)
 	}
-	return fmt.Sprintf("%s — ok (last pull %s, last push %s, %d unpushed)",
+	line := fmt.Sprintf("%s — ok (last pull %s, last push %s, %d unpushed)",
 		f.Engine, ago(f.LastPullAt), ago(f.LastPushAt), f.PendingOps)
+	if sent, total, ok := f.Upload(); ok {
+		percent, _ := percentOf(sent, total)
+		line += fmt.Sprintf(" — uploading: %d%%", percent)
+	}
+	return line
 }
 
 // EngineLibSQL is the libsql engine's name in FleetSyncHealth.Engine. It

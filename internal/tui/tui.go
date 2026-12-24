@@ -31,11 +31,13 @@ import (
 	skilldoc "github.com/0xGosu/herdr-auto-pilot"
 	"github.com/0xGosu/herdr-auto-pilot/internal/buildinfo"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
+	"github.com/0xGosu/herdr-auto-pilot/internal/daemonhealth"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
 	"github.com/0xGosu/herdr-auto-pilot/internal/logging"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
 	"github.com/0xGosu/herdr-auto-pilot/internal/shortcut"
+	"github.com/0xGosu/herdr-auto-pilot/internal/store/sqlbridge"
 	"github.com/0xGosu/herdr-auto-pilot/internal/tasklocator"
 	"github.com/0xGosu/herdr-auto-pilot/internal/updatecheck"
 )
@@ -1828,6 +1830,9 @@ func (m Model) idle(now time.Time) bool {
 
 // refreshInterval is the data-poll cadence for the current idleness.
 func (m Model) refreshInterval(now time.Time) time.Duration {
+	if m.starting() {
+		return startupPollInterval
+	}
 	if m.idle(now) {
 		return slowPollInterval
 	}
@@ -2031,9 +2036,7 @@ func (m Model) renderLoading(b *strings.Builder) {
 	if !active {
 		p = loadProgress{total: refreshSteps}
 	}
-	filled := p.percent() * loadBarWidth / 100
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", loadBarWidth-filled)
-	line := fmt.Sprintf("loading… %3d%%  %s  %d/%d", p.percent(), bar, p.done, p.total)
+	line := fmt.Sprintf("loading… %3d%%  %s  %d/%d", p.percent(), progressBar(p.percent()), p.done, p.total)
 	if p.label != "" {
 		line += " · " + p.label
 	}
@@ -2045,6 +2048,64 @@ func (m Model) renderLoading(b *strings.Builder) {
 				waited.Round(100*time.Millisecond)), m.contentWidth())))
 		}
 	}
+}
+
+// startupPollInterval is the poll while the daemon starts: a small local file,
+// read often enough for the progress bar to move.
+const startupPollInterval = 500 * time.Millisecond
+
+// starting reports that there is no data because the daemon is still on its way
+// up, which is progress to show rather than an error.
+func (m Model) starting() bool {
+	return m.data.daemonHealth.StartingExplains(m.data.err)
+}
+
+// progressBar draws percent as a bar loadBarWidth cells wide.
+func progressBar(percent int) string {
+	filled := percent * loadBarWidth / 100
+	return strings.Repeat("█", filled) + strings.Repeat("░", loadBarWidth-filled)
+}
+
+// startupLine is a start's progress on one line, with its bar when the step has
+// something to count.
+func startupLine(s daemonhealth.StartupProgress) string {
+	percent, ok := s.Percent()
+	if !ok {
+		return "hap is starting — " + s.Line()
+	}
+	return fmt.Sprintf("hap is starting %s %s", progressBar(percent), s.Line())
+}
+
+// renderStarting is the body while the daemon starts.
+func (m Model) renderStarting(b *strings.Builder) {
+	st, h := m.styles(), m.data.daemonHealth
+	line := func(style func(string) string, s string) { fmt.Fprintln(b, style(oneLine(s, m.contentWidth()))) }
+	plain := func(s string) string { return s }
+	help := func(s string) string { return st.help.Render(s) }
+
+	line(func(s string) string { return st.section.Render(s) }, "hap is starting")
+	fmt.Fprintln(b)
+	n, steps := h.Startup.StepNumber()
+	step := h.Startup.Label()
+	if n > 0 {
+		step = fmt.Sprintf("step %d of %d · %s", n, steps, step)
+	}
+	line(plain, step)
+	percent, counted := h.Startup.Percent()
+	bar := progressBar(percent)
+	if counted {
+		bar += fmt.Sprintf(" %3d%%  %s", percent, h.Startup.Rows())
+	}
+	if h.StartupFor > 0 {
+		bar += "  " + h.StartupFor.Round(time.Second).String()
+	}
+	line(plain, bar)
+	fmt.Fprintln(b)
+	if n > 0 {
+		line(help, "The first start on a shared database copies all of it here; later starts are quick.")
+	}
+	line(help, "Agents are watched once it is done. This screen then opens by itself.")
+	line(help, "It runs in the background: press q to leave, and it carries on.")
 }
 
 // refreshSteps is how many reads refreshDataProgress reports. Kept beside it:
@@ -2082,6 +2143,11 @@ func refreshDataProgress(ctx context.Context, app *frontend.App, progress func(l
 	// first — it stays meaningful even when GetStatus fails (e.g. daemon down).
 	msg.daemonHealth = app.AssessDaemonHealth()
 	msg.tuiLimit = enforceTUILimit(app)
+	if s := msg.daemonHealth.Startup; s != nil && s.Step != "" {
+		// The daemon says itself that it serves no store yet.
+		msg.err = &sqlbridge.StartingError{Status: s.Line()}
+		return msg
+	}
 
 	var statusErr, escErr, auditErr, killErr, sigErr, cfgErr error
 	msg.cfg, cfgErr = app.Config()
@@ -2115,6 +2181,9 @@ func refreshDataProgress(ctx context.Context, app *frontend.App, progress func(l
 			for _, reset := range resets[i:] {
 				reset()
 			}
+			// Again, for a daemon that went down or began starting meanwhile:
+			// it decides how the error is shown (starting).
+			msg.daemonHealth = app.AssessDaemonHealth()
 			return msg
 		}
 	}
@@ -5753,6 +5822,9 @@ func (m Model) detailPageSize() int {
 	if m.data.daemonHealth.Banner() != "" {
 		chrome++
 	}
+	if m.data.daemonHealth.FleetSyncUpload != nil {
+		chrome++
+	}
 	// renderDetail draws the message and status areas too (in-overlay actions
 	// report there), so they are chrome here exactly as they are in chromeRows
 	// — AR-002's "mirroring" is the whole reason these two stay in step. The
@@ -5783,6 +5855,9 @@ func (m Model) chromeRows() int {
 		chrome++
 	}
 	if m.data.daemonHealth.Banner() != "" {
+		chrome++
+	}
+	if m.data.daemonHealth.FleetSyncUpload != nil {
 		chrome++
 	}
 	if m.searching {
@@ -5974,13 +6049,16 @@ func (m Model) contentWidth() int {
 // full row never overflows contentWidth and wraps.
 const budgetSeparator = 4
 
+// budgetMinimum is the least budget shares out, however narrow the pane.
+const budgetMinimum = 20
+
 // budget splits the width remaining after a fixed-width row prefix between a
 // primary field (rationale/action) and an optional trailing field
 // (suggestion). primary is favored; trailing gets at most 40%.
 func (m Model) budget(prefixCells int, hasTrailing bool) (primary, trailing int) {
 	remaining := m.contentWidth() - prefixCells
-	if remaining < 20 {
-		remaining = 20
+	if remaining < budgetMinimum {
+		remaining = budgetMinimum
 	}
 	if !hasTrailing {
 		return remaining, 0
@@ -7757,6 +7835,9 @@ func (m Model) View() string {
 	var b strings.Builder
 
 	stateText, stateStyle := "● running", st.running
+	if m.starting() {
+		stateText, stateStyle = "◌ starting", st.warn
+	}
 	if m.data.status.FullSelfPrompting {
 		stateText, stateStyle = "⚡ FULL SELF-PROMPTING", st.warn
 	}
@@ -7859,7 +7940,21 @@ func (m Model) View() string {
 		}
 	}
 
-	if m.data.err != nil {
+	if up := m.data.daemonHealth.FleetSyncUpload; up != nil {
+		percent := int(up.Sent * 100 / up.Total)
+		fmt.Fprintf(&b, "%s\n", st.help.Render(oneLine(fmt.Sprintf(
+			"uploading this machine's changes to the shared database %s %d%%  %s of %s",
+			progressBar(percent), percent, daemonhealth.GroupDigits(up.Sent), daemonhealth.GroupDigits(up.Total)), m.contentWidth())))
+	}
+
+	switch {
+	case m.starting() && m.detail == nil && m.prompt == nil:
+		m.renderStarting(&b)
+		return b.String()
+	case m.starting():
+		// Something is open over the lists, so the progress gets the error's line.
+		fmt.Fprintf(&b, "%s\n", st.warn.Render(oneLine(startupLine(*m.data.daemonHealth.Startup), m.contentWidth())))
+	case m.data.err != nil:
 		fmt.Fprintf(&b, "%s\n", st.err.Render("error: "+m.data.err.Error()))
 	}
 	// Embedding-model drift banner: stored rule embeddings were minted by a
@@ -8247,6 +8342,11 @@ func (m Model) renderDetail(b *strings.Builder) {
 // The detail pane (Short name) prints it in full for exactly that reason.
 const agentNameColWidth = 15
 
+// escAgentExtraWidth is how much wider the Escalations tab's agent column is
+// than the other tables': an operator answers rows from the whole fleet there
+// and has to see which machine a name@machine is on.
+const escAgentExtraWidth = 10
+
 const agentsRowFmt = "%-15s %-12s %-12s %-10s %7s %5s %5s %5s %5s  %s"
 
 func (m Model) renderAgents(b *strings.Builder) {
@@ -8441,16 +8541,20 @@ func (m Model) renderEscalations(b *strings.Builder) {
 		// from their headers.
 		// WHEN is 12 wide to fit the humanized age ("5h 59m ago") and the
 		// exact-timestamp fallback ("Jul 19 14:30") used at ≥ 6h.
-		escRowFmt = "%-1s %-6s %-12s %-14s %-8s %-15s %4s %-6s %5s  %s"
+		escRowFmt = "%-1s %-6s %-12s %-14s %-8s %-*s %4s %-6s %5s  %s"
 		// The rendered width of every column before RATIONALE, separators
-		// included: 1+6+12+14+8+15+4+6+5 fields and 10 gaps. It MUST be
-		// recomputed whenever a width above changes — it grew by one when the
-		// agent column went from 14 to 15 — or the last column overruns and is
+		// included, with an agent column of agentNameColWidth:
+		// 1+6+12+14+8+15+4+6+5 fields and 10 gaps. It MUST be recomputed
+		// whenever a width above changes, or the last column overruns and is
 		// clipped by the row clamp.
 		escPrefix = 81
 	)
+	// The extra width comes out of the details column, down to the least that
+	// budget gives it: past that the row would overrun a narrow pane.
+	extra := min(escAgentExtraWidth, max(0, m.contentWidth()-escPrefix-budgetMinimum))
+	agentWidth, prefix := agentNameColWidth+extra, escPrefix+extra
 	header := fmt.Sprintf(escRowFmt,
-		"", "ID", "WHEN", "SITUATION", "TYPE", "AGENT", "LLM", "RULE", "CONF", "RATIONALE / SUGGESTION")
+		"", "ID", "WHEN", "SITUATION", "TYPE", agentWidth, "AGENT", "LLM", "RULE", "CONF", "RATIONALE / SUGGESTION")
 	fmt.Fprintln(b, m.styles().section.Render(header))
 	start, end := m.window(len(esc))
 	for i := start; i < end; i++ {
@@ -8459,10 +8563,10 @@ func (m Model) renderEscalations(b *strings.Builder) {
 		// machines, so a local name lookup would mislabel it.
 		agent := m.data.status.RecordAgent(e)
 		mark := escalationMark(m.marked[e.ID], m.sending[e.ID])
-		rWidth, sWidth := m.budget(escPrefix, e.Suggestion != "")
+		rWidth, sWidth := m.budget(prefix, e.Suggestion != "")
 		line := fmt.Sprintf(escRowFmt,
 			mark, shortAuditID(e.ID), humanizeWhen(e.CreatedAt, m.renderNow()), e.SituationType,
-			oneLine(orDash(m.agentTypeFor(e)), 8), oneLine(agent, agentNameColWidth),
+			oneLine(orDash(m.agentTypeFor(e)), 8), agentWidth, oneLine(agent, agentWidth),
 			llmConfShort(e.LLMConfidence), m.ruleMarker(e.Signature), frontend.ConfidenceLabel(e.Confidence),
 			oneLine(e.Rationale, rWidth))
 		if e.Suggestion != "" {

@@ -386,6 +386,9 @@ process per file); the TUI, the CLI verbs and the MCP server reach it over
 `<state>/store.sock`. So `the store is served by the hap daemon … and the
 daemon is not reachable` means the daemon is down, not that anything is
 corrupt.
+`hap is still starting (…)` means it is up and still opening the shared
+database, with the progress in the brackets: wait, do not restart it. `hap status`
+exits non-zero until it is done.
 
 Verify the switch took: `hap status` gains a `fleet sync:` line, and
 `<state>/turso/` and `<state>/store.sock` now exist. A small `unpushed` count
@@ -460,8 +463,10 @@ hap daemon --restart
   rows are pulled every `libsql_poll_interval_seconds`. `sync_paused` (formerly
   `turso_sync_paused`, which still loads) applies here too; `hap migrate` to or
   from libsql refuses while it is on.
-- The first start must reach the server to copy its rows into the replica. After
-  that the daemon runs with the server down.
+- The first start must reach the server to copy its rows into the replica. No agent
+  is watched until that is done; `hap status` and `hap tui` show how far it is, and
+  a restart in the middle begins it again. After that the daemon runs with the
+  server down.
 - `hap status` shows `fleet sync: libsql — ok (last pull …, last push …, N unpushed)`.
   If `N unpushed` grows while the line says `DEGRADED` or `ISOLATED`, local
   changes are queued and go on the next push that reaches the server.

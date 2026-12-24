@@ -566,3 +566,19 @@ func TestFleetSyncDrainsABacklogInSlices(t *testing.T) {
 		t.Fatalf("%d pushes for a backlog of 4 slices: it never stops", got)
 	}
 }
+
+// TestUploadTotalIsTheBacklogsHighWaterMark: PendingOps alone says how much is
+// left, never how far along an upload is.
+func TestUploadTotalIsTheBacklogsHighWaterMark(t *testing.T) {
+	sync := &fakeFleetSync{}
+	d := &Daemon{}
+	for _, step := range []struct{ pending, total int64 }{{900, 900}, {400, 900}, {1000, 1000}, {0, 0}, {3, 3}} {
+		sync.mu.Lock()
+		sync.pending = step.pending
+		sync.mu.Unlock()
+		d.fleetRefreshStats(sync)
+		if d.fleet.uploadTotal != step.total {
+			t.Errorf("with %d pending: total %d, want %d", step.pending, d.fleet.uploadTotal, step.total)
+		}
+	}
+}

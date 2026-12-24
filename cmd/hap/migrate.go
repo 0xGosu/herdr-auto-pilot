@@ -306,7 +306,7 @@ func migrateIntoReplica(ctx context.Context, paths config.Paths, cfg config.Conf
 	if err != nil {
 		return err
 	}
-	db, err := openLibSQL(ctx, paths, cfg, nodeID, nil)
+	db, err := openLibSQL(ctx, paths, cfg, nodeID, nil, nil)
 	if err != nil {
 		return err
 	}

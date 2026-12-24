@@ -1,0 +1,5 @@
+- Added a progress bar to `hap tui`, and progress to `hap status`, while a first start copies the shared database to this machine; both used to show only an error that told you to start the daemon that was already starting
+- Added a progress bar to `hap tui` while a large backlog of this machine's changes is uploading to the shared database
+- Changed `hap daemon --restart` to wait, printing progress, for as long as the new daemon's start keeps moving, and to say what is wrong when it does not; it used to give up after 20 seconds, or call a daemon healthy that could not reach its server
+- Changed the first start on a libsql server to need far fewer round trips and to download several tables at once, so a distant server no longer takes most of a minute
+- Changed the AGENT column of the TUI's Escalations tab to be 10 characters wider where the pane has the room, so the machine name of another machine's agent is visible

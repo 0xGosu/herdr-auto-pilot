@@ -122,7 +122,7 @@ func TestRestartFromASupersededInstallDefers(t *testing.T) {
 	h := stubSupersession(t, newInstall, nil)
 
 	var out bytes.Buffer
-	if err := restartDaemon(paths, &out); err != nil {
+	if err := restartDaemon(t.Context(), paths, &out); err != nil {
 		t.Fatalf("restartDaemon: %v", err)
 	}
 	if h.bin != newInstall || !slices.Equal(h.args, []string{"daemon", "--restart"}) {

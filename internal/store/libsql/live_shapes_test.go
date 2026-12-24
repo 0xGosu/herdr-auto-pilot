@@ -57,6 +57,8 @@ func TestLiveSyncStatementShapes(t *testing.T) {
 		}
 	}()
 
+	run("schema check: every column in one statement", `SELECT m.name, c.name FROM sqlite_master m
+		JOIN pragma_table_info(m.name) c WHERE m.type = 'table'`)
 	run("schema: AUTOINCREMENT, composite PK, index",
 		`CREATE TABLE IF NOT EXISTS `+data+` (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 0, UNIQUE (name))`,
 		`CREATE TABLE IF NOT EXISTS `+logT+` (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, origin TEXT, at INTEGER NOT NULL DEFAULT 0)`,

@@ -95,7 +95,9 @@ func info(paths config.Paths) (running bool, pid int, version, exePath string) {
 		return false, 0, "", ""
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+	// Shared: it fails against the daemon's exclusive lock all the same, while
+	// two probes at once do not take each other for a daemon.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err == nil {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		return false, 0, "", ""
 	}

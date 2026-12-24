@@ -136,7 +136,9 @@ func buildCommands() {
 				"a restart discards.\n\n" +
 				"--restart does not report success on the fork alone: a [database] error exits AFTER the\n" +
 				"new daemon takes the lock, so it waits for a heartbeat from the process now holding that\n" +
-				"lock. Failing to see one it says so and EXITS NON-ZERO, so `hap daemon --restart && …`\n" +
+				"lock. A first start on a shared database copies all of it first: --restart prints the\n" +
+				"progress and waits for as long as there is any (Ctrl+C stops the waiting, not the daemon).\n" +
+				"Failing to see a healthy one it says so and EXITS NON-ZERO, so `hap daemon --restart && …`\n" +
 				"never proceeds on an unknown — run `hap status --stderr` then. It also does not count as a crash: an\n" +
 				"operator restarting repeatedly while getting a setting right would otherwise trip the\n" +
 				"crash-loop breaker, which auto-disables semantic matching. A breaker that has already\n" +

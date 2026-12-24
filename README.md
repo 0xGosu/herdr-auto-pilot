@@ -1225,7 +1225,7 @@ during that machine's hand-out.
   with no outbound call.
 - Recovery: `<state>/turso/` is a local replica; delete it and restart the
   daemon to re-bootstrap from the cloud database. The first start needs the
-  network; until it succeeds `hap status` shows `bootstrap pending`. Switching
+  network; until it is done `hap status` and `hap tui` show how far it is. Switching
   an existing install imports its local database once, then leaves the old
   file in place.
 
@@ -1269,10 +1269,16 @@ sharing, conflicts and privacy applies unchanged. What differs:
 - The change log keeps entries until every node that synced in the last 7 days
   has read them, and never longer than 7 days. A node offline for longer
   re-copies the tables on its next pull, pushing its own unpushed changes first.
+- **The first start copies the shared database to this machine** before any agent
+  is watched: seconds, or minutes for a large database on a distant server. It
+  runs in the background; `hap tui` and `hap status` show its progress, and
+  `hap daemon --restart` waits for as long as it keeps moving. Let it finish: a
+  restart in the middle begins the copy again.
 - **An existing local database is imported on the first start**, once: rules,
   decisions, audit history, corrections, agent names and `database` task lists.
   It is copied into the replica in one local transaction and uploaded in the
-  background in small batches; `hap status` shows what is still unpushed. An
+  background in small batches; `hap status` shows what is still unpushed, and
+  `hap tui` a progress bar while it is a lot. An
   upload cut short resumes, and nothing is duplicated if it runs again. No row of
   `herd-auto-prompter.db` is changed and it stays where it is — move it away
   before the first start if you do not want its history shared. Copied rows keep
