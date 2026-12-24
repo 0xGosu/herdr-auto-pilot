@@ -29,6 +29,12 @@ func TestParseChatMentions(t *testing.T) {
 		{"no one @ all", nil, false},
 		{"@" + strings.Repeat("a", 33), nil, false},
 		{"émile@otter", nil, false},
+		{"@2fa-bot look", []string{"2fa-bot"}, false},
+		{"@crow- see above", []string{"crow", "crow-"}, false},
+		{"@otter_ and @channel-", []string{"otter", "otter_"}, true},
+		{"write `@channel` or `@otter` to wake", nil, false},
+		{"```\n@channel\n```\n@otter", []string{"otter"}, false},
+		{"it's a ` stray one, @otter", []string{"otter"}, false},
 	}
 	for _, c := range cases {
 		got := ParseChatMentions(c.body, "laptop")

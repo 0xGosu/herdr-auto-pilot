@@ -1036,7 +1036,7 @@ every machine that has one; `@agent-name@machine` picks one), or `@channel` to
 wake everyone in the channel but yourself. An agent is in a channel once it has
 created, read, followed or posted to it, until `hap chat channel leave`. hap
 types one fixed line into the agent's pane telling it to read the channel, never
-the message itself.
+the message itself. A name inside `` `code` `` is not a mention.
 
 A busy agent is woken when it goes idle, one wake covers everything waiting, and
 each mention wakes at most once. Nothing is typed while hap is paused, the agent

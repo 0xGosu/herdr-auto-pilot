@@ -243,6 +243,9 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   the cursor with the wakes in one transaction), so `processChat` takes the WHOLE listing, never the sweep's
   `rest`; `ClaimWakes` runs before the send. Gates are asked in `chatWakeHeld` / `chatComposerRefusal`, both
   before queueing and in the executor. This path skips the classifier pipeline, so it asks the classifier itself.
+  A nudge (one per message posted) looks at wakes only when it found a NEW one; the sweep looks at all — shelling
+  out per message is what the loop must not do. `chat channel read` keeps what it showed from waking its reader
+  (`MarkRead`); `stream` does not, because a line printed into a background process proves nobody read it.
   An agent with an auto-send claim or an unconfirmed hand-out is held: `working` is what confirms a hand-out.
 
 ### agy

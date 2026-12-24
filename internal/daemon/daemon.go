@@ -377,6 +377,9 @@ type Daemon struct {
 	lastAutoSend map[string]time.Time
 	lastAutoNoop map[string]time.Time
 
+	// chatWakesSeen is what waited at the last look at the chat. Loop-owned.
+	chatWakesSeen map[chatWakeKey]bool
+
 	// episodeNoticeRaised latches each domain.LatchedPerParkedEpisode reason to
 	// ONE escalation per parked episode, per agent.
 	// duplicatePendingEscalation keys on the pane

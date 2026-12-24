@@ -161,7 +161,7 @@ func (a *App) ChatCreateChannel(ctx context.Context, raw string) (name string, c
 // Nobody has to join first: using a channel is joining it. After `leave`, only
 // taking part again (rejoin) does.
 func (a *App) chatJoin(ctx context.Context, who ChatSender, channel string, rejoin bool) error {
-	if who.AgentID == "" || a.Author == domain.OrchestratorAuthor {
+	if who.AgentID == "" || a.InOrchestratorPane {
 		return nil
 	}
 	terminal, err := a.Store.AgentTerminalID(ctx, who.AgentID)
@@ -181,7 +181,7 @@ func (a *App) ChatLeave(ctx context.Context, raw string) (name string, was bool,
 	if err != nil {
 		return "", false, err
 	}
-	if who.AgentID == "" || a.Author == domain.OrchestratorAuthor {
+	if who.AgentID == "" || a.InOrchestratorPane {
 		return "", false, errors.New("only an agent is in a channel: run this from the agent's own pane")
 	}
 	terminal, err := a.Store.AgentTerminalID(ctx, who.AgentID)
@@ -213,7 +213,7 @@ func (a *App) ChatRead(ctx context.Context, raw string, limit int) (string, []do
 		return "", nil, err
 	}
 	if len(msgs) > 0 {
-		err = a.Chat.DropWakes(ctx, name, who.AgentID, msgs[0].Seq, msgs[len(msgs)-1].Seq)
+		err = a.Chat.MarkRead(ctx, name, who.AgentID, msgs[0].Seq, msgs[len(msgs)-1].Seq)
 	}
 	return name, msgs, err
 }

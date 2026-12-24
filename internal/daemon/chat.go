@@ -37,7 +37,10 @@ func (d *Daemon) chatMachine() string {
 }
 
 // processChat turns new messages into wakes and wakes the agents that are free
-// for one. agents is the sweep's listing, nil to list them only if needed.
+// for one. agents is the sweep's listing; nil means a nudge, one per message
+// posted, which must stay cheap on this loop: it asks herdr about nothing
+// unless a message brought a NEW wake. A wake that was held back waits for the
+// sweep.
 //
 // Two steps with a table between them, because a mention outlives the moment it
 // is made: the agent may be busy, snoozed or paused for hours, and each
@@ -47,6 +50,7 @@ func (d *Daemon) processChat(ctx context.Context, agents []domain.AgentTransitio
 	if d.opt.Chat == nil || !cfg.Chat.Enabled {
 		return
 	}
+	nudged := agents == nil
 	list := func() ([]domain.AgentTransition, error) {
 		if agents != nil {
 			return agents, nil
@@ -65,9 +69,15 @@ func (d *Daemon) processChat(ctx context.Context, agents []domain.AgentTransitio
 	if !cfg.Chat.WakeOnMention {
 		return
 	}
-	if err := d.wakeMentioned(ctx, list); err != nil {
+	if err := d.wakeMentioned(ctx, nudged, list); err != nil {
 		slog.Warn("chat: mentioned agents could not be woken; will retry", "error", err)
 	}
+}
+
+// chatWakeKey is one wake: a message and the agent it mentions.
+type chatWakeKey struct {
+	seq   int64
+	agent string
 }
 
 type agentLister func() ([]domain.AgentTransition, error)
@@ -179,10 +189,21 @@ func sameTerminal(a, b string) bool { return a == "" || b == "" || a == b }
 
 // wakeMentioned queues a wake for each agent that has one due and is free for
 // it, and runs the queue. An agent that is not free keeps its wakes.
-func (d *Daemon) wakeMentioned(ctx context.Context, list agentLister) error {
+// onlyNew stops it unless one of the wakes was not here at the last look.
+func (d *Daemon) wakeMentioned(ctx context.Context, onlyNew bool, list agentLister) error {
 	pending, err := d.opt.Chat.PendingWakes(ctx)
-	if err != nil || len(pending) == 0 {
+	if err != nil {
 		return err
+	}
+	seen, fresh := make(map[chatWakeKey]bool, len(pending)), false
+	for _, w := range pending {
+		k := chatWakeKey{w.Seq, w.AgentID}
+		seen[k] = true
+		fresh = fresh || !d.chatWakesSeen[k]
+	}
+	d.chatWakesSeen = seen
+	if len(pending) == 0 || (onlyNew && !fresh) {
+		return nil
 	}
 	agents, err := list()
 	if err != nil {

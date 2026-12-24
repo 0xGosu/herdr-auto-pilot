@@ -548,7 +548,7 @@ hap chat channel leave "#general"           # @channel no longer wakes you
 - `stream` leaves out your own messages, so posting does not wake you.
 - **A mention wakes an idle agent**: `@agent-name` (on every machine that has
   one), `@agent-name@machine`, or `@channel` for everyone in the channel but
-  you. Mention somebody only when you need them to act: it starts a turn. Do not
+  you. Inside backticks it is not a mention. Mention somebody only when you need them to act: it starts a turn. Do not
   mention an agent just to thank or acknowledge it, or two of you keep each
   other going.
 - If a line `You were mentioned in #… Run: hap chat channel read …` appears in

@@ -36,6 +36,7 @@ type chatHarness struct {
 	*harness
 	log   *chatlog.Log
 	clock *movableClock
+	looks int64
 }
 
 // newChatHarness has two idle claude agents, otter (p1) and crow (p2), both in
@@ -84,13 +85,32 @@ func (h *chatHarness) say(sender, body string) {
 	h.look()
 }
 
-// look nudges the daemon and returns once it has acted on the chat. Three
+// nobody is an agent that is not there. A new wake for it makes a nudge look at
+// every wake again, as the sweep would.
+const nobody = "nobody"
+
+// look has the daemon go over every waiting wake and returns once it has. Three
 // barrier actions: one can finish in a drain still running from before, and one
 // inside the chat pass itself, just ahead of the wake it queued.
 func (h *chatHarness) look() {
 	h.t.Helper()
+	h.looks++
+	if err := h.log.RecordScan(context.Background(), 0, []domain.ChatWake{{Seq: 1000 + h.looks, Channel: "general", AgentID: nobody}}); err != nil {
+		h.t.Fatal(err)
+	}
+	h.nudge()
+}
+
+// nudge is what a posted message does.
+func (h *chatHarness) nudge() {
+	h.t.Helper()
 	waitFor(h.t, 3*time.Second, func() bool { return len(h.daemon.nudges) == 0 })
 	h.daemon.nudges <- control.KindChat // straight onto the loop: the socket keeps no order
+	h.barriers()
+}
+
+func (h *chatHarness) barriers() {
+	h.t.Helper()
 	for range 3 {
 		id, err := h.raw.EnqueueAgentAction(context.Background(), domain.AgentAction{Kind: "barrier", Target: "p1", CreatedAt: time.Now()})
 		if err != nil {
@@ -151,6 +171,31 @@ func TestAChatNudgeReachesTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, 3*time.Second, func() bool { return len(h.herdr.sentInputs()) == 1 })
+}
+
+// Every message posted nudges the daemon's select loop, and herdr is asked by
+// running a command: only a message that brings a new wake is worth that.
+func TestANudgeWithNothingNewAsksHerdrNothing(t *testing.T) {
+	h := newChatHarness(t, chatCfg)
+	h.status("working", "idle")
+	h.say("crow", "@otter when you are free")
+	listed := func() int { h.herdr.mu.Lock(); defer h.herdr.mu.Unlock(); return h.herdr.listAgentsCalls }
+	h.nudge() // the wake is held, and known
+	before := listed()
+	h.barriers()
+	barriers := listed() - before
+	if _, err := h.log.Append(t.Context(), domain.ChatMessage{ID: "chatter", Channel: "general", Agent: "crow",
+		Machine: "laptop", NodeID: h.raw.NodeID(), SentAt: time.Now(), Body: "just talking"}); err != nil {
+		t.Fatal(err)
+	}
+	before = listed()
+	h.nudge()
+	if n := listed() - before - barriers; n != 0 {
+		t.Errorf("a message that mentions nobody listed the agents %d time(s)", n)
+	}
+	h.status("idle", "idle")
+	h.look()
+	h.wantWakes("the held mention, at the next full look", 1)
 }
 
 // A wake makes the agent work, and work is what confirms a hand-out.
@@ -330,8 +375,11 @@ func TestAMentionIsNotDeliveredToTheNextTenantOfThePane(t *testing.T) {
 		{AgentID: "p1", PaneID: "p1", TerminalID: "t-new", AgentType: "claude", Status: "idle"}})
 	h.look()
 	h.wantWakes("a recycled pane", 0)
-	if pending, _ := h.log.PendingWakes(t.Context()); len(pending) != 0 {
-		t.Errorf("the departed agent's wake is kept: %v", pending)
+	pending, _ := h.log.PendingWakes(t.Context())
+	for _, w := range pending {
+		if w.AgentID != nobody {
+			t.Errorf("the departed agent's wake is kept: %v", w)
+		}
 	}
 }
 

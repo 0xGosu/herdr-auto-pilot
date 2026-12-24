@@ -86,7 +86,8 @@ func (l *Log) RecordScan(ctx context.Context, through int64, wakes []domain.Chat
 		for _, w := range wakes {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO wakes (seq, agent_id, terminal_id, channel, sender, due_at)
-				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+				SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM seen WHERE seq = ?1 AND agent_id = ?2)
+				ON CONFLICT DO NOTHING`,
 				w.Seq, w.AgentID, w.TerminalID, w.Channel, w.Sender, w.DueAt.UnixMilli()); err != nil {
 				return err
 			}
@@ -95,6 +96,9 @@ func (l *Log) RecordScan(ctx context.Context, through int64, wakes []domain.Chat
 					return err
 				}
 			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM seen WHERE seq <= ?`, through); err != nil {
+			return err
 		}
 		return setMark(ctx, tx, markScan, through)
 	})
@@ -140,16 +144,21 @@ func (l *Log) ClaimWakes(ctx context.Context, agentID string, seqs []int64, at t
 	})
 }
 
-// DropWakes removes the agent's wakes for messages from..to in the channel,
-// which it has just read by itself.
-func (l *Log) DropWakes(ctx context.Context, channel, agentID string, from, to int64) error {
-	db, err := l.file.DB()
-	if err != nil {
+// MarkRead records that the agent read messages from..to of the channel by
+// itself, so none of them wakes it: not one already found to mention it, and
+// not one the daemon has yet to search.
+func (l *Log) MarkRead(ctx context.Context, channel, agentID string, from, to int64) error {
+	return l.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM wakes WHERE channel = ? AND agent_id = ? AND seq BETWEEN ? AND ?`,
+			channel, agentID, from, to); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO seen (seq, agent_id)
+			SELECT seq, ? FROM messages WHERE channel = ? AND seq BETWEEN ? AND ?
+			AND seq > COALESCE((SELECT value FROM marks WHERE key = ?), 0)
+			ON CONFLICT DO NOTHING`, agentID, channel, from, to, markScan)
 		return err
-	}
-	_, err = db.ExecContext(ctx, `DELETE FROM wakes WHERE channel = ? AND agent_id = ? AND seq BETWEEN ? AND ?`,
-		channel, agentID, from, to)
-	return err
+	})
 }
 
 // LastWake is when the agent was last woken (zero: never).

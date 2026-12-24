@@ -38,16 +38,28 @@ type ChatMentions struct {
 // None reports that the message names nobody here.
 func (m ChatMentions) None() bool { return !m.Everyone && len(m.Names) == 0 }
 
-var chatMentionRE = regexp.MustCompile(`@([A-Za-z][A-Za-z0-9_-]{0,31})`)
+// chatMentionRE takes in every character AgentNameRE does.
+var chatMentionRE = regexp.MustCompile(`@([A-Za-z0-9][A-Za-z0-9_-]{0,31})`)
+
+// chatCodeRE matches fenced and inline code, closed: a stray backtick must not
+// silence the rest of the message.
+var chatCodeRE = regexp.MustCompile("(?s:```.*?```)|`[^`\n]+`")
 
 // ParseChatMentions finds the mentions in body that apply to the machine
 // called machine: "@name" applies everywhere, "@name@machine" there only.
 //
 // An @ inside a word (an email address) or before a path (@types/node) is not a
-// mention. An unquoted machine label is matched against THIS machine's label
+// mention, nor is anything in code: quoting `@channel` must not wake the
+// channel. An unquoted machine label is matched against THIS machine's label
 // rather than parsed, since a label is free text and may hold spaces.
 func ParseChatMentions(body, machine string) ChatMentions {
 	var out ChatMentions
+	add := func(name string) {
+		if name != "" && !slices.Contains(out.Names, name) {
+			out.Names = append(out.Names, name)
+		}
+	}
+	body = chatCodeRE.ReplaceAllString(body, " ")
 	for _, m := range chatMentionRE.FindAllStringSubmatchIndex(body, -1) {
 		if before, _ := utf8.DecodeLastRuneInString(body[:m[0]]); m[0] > 0 &&
 			(chatWordRune(before) || strings.ContainsRune("@/.-+", before)) {
@@ -60,17 +72,18 @@ func ParseChatMentions(body, machine string) ChatMentions {
 		if next, _ := utf8.DecodeRuneInString(rest); chatWordRune(next) {
 			continue // a longer word than any agent name
 		}
+		// "@crow- see": the dash is punctuation, unless an agent is called that.
+		bare := strings.TrimRight(name, "-_")
 		if label, qualified := strings.CutPrefix(rest, "@"); qualified {
 			if !chatLabelAt(label, machine) {
 				continue
 			}
-		} else if name == ChatEveryone {
+		} else if bare == ChatEveryone {
 			out.Everyone = true
 			continue
 		}
-		if !slices.Contains(out.Names, name) {
-			out.Names = append(out.Names, name)
-		}
+		add(bare)
+		add(name)
 	}
 	return out
 }

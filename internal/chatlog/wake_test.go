@@ -93,3 +93,57 @@ func TestPruneTakesTheWakesOfThePrunedMessages(t *testing.T) {
 		t.Errorf("a wake outlived its message: %v", pending)
 	}
 }
+
+// An agent that reads faster than the daemon searches needs no wake either.
+func TestAMessageReadBeforeTheSearchWakesNobody(t *testing.T) {
+	ctx := context.Background()
+	l := InStateDir(t.TempDir())
+	defer l.Close()
+	one, two := post(t, l, "general", "@otter one"), post(t, l, "general", "@otter two")
+	if err := l.MarkRead(ctx, "general", "p1", two, two); err != nil { // it asked for the newest one only
+		t.Fatal(err)
+	}
+	var wakes []domain.ChatWake
+	for _, agent := range []string{"p1", "p2"} {
+		for _, seq := range []int64{one, two} {
+			wakes = append(wakes, domain.ChatWake{Seq: seq, Channel: "general", AgentID: agent})
+		}
+	}
+	if err := l.RecordScan(ctx, two, wakes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.PendingWakes(ctx)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("pending %+v, %v; want both of p2's and p1's first", got, err)
+	}
+	for _, w := range got {
+		if w.AgentID == "p1" && w.Seq == two {
+			t.Error("the agent is woken for the message it read")
+		}
+	}
+}
+
+// Installing the version that introduced mentions must not wake the herd for a
+// week of old ones, while the first message of a new log counts.
+func TestAnUpgradedLogStartsAtItsHead(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	l := InStateDir(dir)
+	post(t, l, "general", "@otter long ago")
+	if msgs, err := l.Unscanned(ctx, 10); err != nil || len(msgs) != 1 {
+		t.Fatalf("a new log: %d unsearched, %v; want its first message", len(msgs), err)
+	}
+	db, err := l.file.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE seen; DROP TABLE wakes; DROP TABLE members; DROP TABLE marks`); err != nil { // as #617 left it
+		t.Fatal(err)
+	}
+	l.Close()
+	l = InStateDir(dir)
+	defer l.Close()
+	post(t, l, "general", "@otter now")
+	if msgs, err := l.Unscanned(ctx, 10); err != nil || len(msgs) != 1 || msgs[0].Body != "@otter now" {
+		t.Errorf("after the upgrade: %q, %v; want only the new message", bodies(msgs), err)
+	}
+}
