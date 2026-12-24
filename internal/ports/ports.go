@@ -348,10 +348,14 @@ type ChatLog interface {
 	// ClaimWakes takes an agent's wakes off the list and records when it was
 	// woken. It runs BEFORE the keystrokes: a mention wakes at most once.
 	ClaimWakes(ctx context.Context, agentID string, seqs []int64, at time.Time) error
+	// MoveWakes hands wakes kept under one key to another, on any terminal.
+	MoveWakes(ctx context.Context, from, to string, seqs []int64) error
 	// MarkRead keeps messages the agent has now read from waking it.
 	MarkRead(ctx context.Context, channel, agentID string, from, to int64) error
 	// LastWake is when the agent was last woken (zero: never).
 	LastWake(ctx context.Context, agentID string) (time.Time, error)
+	// WakesSince counts the agent's wakes after since, up to a day back.
+	WakesSince(ctx context.Context, agentID string, since time.Time) (int, error)
 	// LastChannelWake is when @channel last woke this channel, or is due to.
 	LastChannelWake(ctx context.Context, channel string) (time.Time, error)
 }

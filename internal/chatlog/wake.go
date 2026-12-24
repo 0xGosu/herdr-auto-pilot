@@ -11,6 +11,9 @@ import (
 
 const markScan = "scan"
 
+// wokenFor is how long single wakes are remembered, for WakesSince.
+const wokenFor = 24 * time.Hour
+
 func markAgent(id string) string     { return "agent:" + id }
 func markChannel(name string) string { return "channel:" + name }
 
@@ -140,7 +143,32 @@ func (l *Log) ClaimWakes(ctx context.Context, agentID string, seqs []int64, at t
 		if at.IsZero() {
 			return nil
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM woken WHERE at < ?`, at.Add(-wokenFor).UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO woken (agent_id, at) VALUES (?, ?)`, agentID, at.UnixMilli()); err != nil {
+			return err
+		}
 		return setMark(ctx, tx, markAgent(agentID), at.UnixMilli())
+	})
+}
+
+// MoveWakes hands wakes kept under one key to another, for whichever terminal
+// that one is on when they are made.
+func (l *Log) MoveWakes(ctx context.Context, from, to string, seqs []int64) error {
+	return l.tx(ctx, func(tx *sql.Tx) error {
+		for _, seq := range seqs {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO wakes (seq, agent_id, terminal_id, channel, sender, due_at)
+				SELECT seq, ?, '', channel, sender, due_at FROM wakes WHERE agent_id = ? AND seq = ?
+				ON CONFLICT DO NOTHING`, to, from, seq); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM wakes WHERE agent_id = ? AND seq = ?`, from, seq); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -164,6 +192,17 @@ func (l *Log) MarkRead(ctx context.Context, channel, agentID string, from, to in
 // LastWake is when the agent was last woken (zero: never).
 func (l *Log) LastWake(ctx context.Context, agentID string) (time.Time, error) {
 	return l.markTime(ctx, markAgent(agentID))
+}
+
+// WakesSince counts the agent's wakes after since, up to a day back.
+func (l *Log) WakesSince(ctx context.Context, agentID string, since time.Time) (int, error) {
+	db, err := l.file.DB()
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM woken WHERE agent_id = ? AND at > ?`, agentID, since.UnixMilli()).Scan(&n)
+	return n, err
 }
 
 // LastChannelWake is when @channel last woke this channel, or is due to.

@@ -63,7 +63,9 @@ A mention is a request to look, not an interrupt:
 - nor is one the operator is typing to, or one at its automatic-prompt limit,
   which every wake counts toward;
 - **you** are held back in the same way while full self-prompting is off, and
-  never for being disabled, snoozed or at a prompt limit;
+  never for being disabled, snoozed or at a prompt limit. Instead you are woken
+  at most 10 times in any hour; mentions over that wait and share the next wake,
+  so a loop costs you the mentions that matter;
 - the operator can turn waking off for everyone (`chat.wake_on_mention`), which
   `hap config fields` shows and `hap status` does not.
 
@@ -178,4 +180,4 @@ The rule on other nodes still holds. Tell their agents what they need to know,
 and answer what they ask; do not direct them. If their machine has an
 orchestrator of its own, reach it as `@orchestrator@<machine>` and settle it
 there, in as few messages as you can: two orchestrators that keep answering each
-other wake each other every two minutes, all night.
+other use up the 10 wakes an hour each of them gets.

@@ -22,6 +22,12 @@ const (
 	// chatEveryoneCooldown is the least time between two @channel wakes of one
 	// channel. Longer, because one message can start the whole herd.
 	chatEveryoneCooldown = 10 * time.Minute
+	// chatOrchestratorHourly is how many wakes the orchestrator gets in any one
+	// hour. The cooldown only paces a loop of two agents answering each other;
+	// for every other agent the automatic-prompt limits end it, but those do
+	// not apply to the orchestrator (chatWakeHeld). Mentions over the cap wait
+	// and share the next wake.
+	chatOrchestratorHourly = 10
 	// chatScanBatch bounds one pass over new messages.
 	chatScanBatch = 200
 	// chatAfterSend holds a wake back while hap's own last keystrokes to the
@@ -248,6 +254,11 @@ func (d *Daemon) wakeMentioned(ctx context.Context, onlyNew bool, list agentList
 	queued := false
 	for _, a := range agents {
 		key := d.chatKey(a)
+		if key != a.AgentID {
+			if err := d.adoptWakes(ctx, pending, a, key); err != nil {
+				return err
+			}
+		}
 		due, stale := dueWakes(pending, key, a.TerminalID, now)
 		if len(stale) > 0 {
 			if err := d.opt.Chat.ClaimWakes(ctx, key, stale, time.Time{}); err != nil {
@@ -275,6 +286,34 @@ func (d *Daemon) wakeMentioned(ctx context.Context, onlyNew bool, list agentList
 	}
 	if queued {
 		d.processAgentActions(ctx)
+	}
+	return nil
+}
+
+// adoptWakes moves the mentions that waited for a under its agent id to key, in
+// the log and in pending: they were made before hap adopted the session as the
+// orchestrator. Done on sight, not on adoption, so a daemon that dies between
+// the two loses nothing.
+func (d *Daemon) adoptWakes(ctx context.Context, pending []domain.ChatWake, a domain.AgentTransition, key string) error {
+	mine := func(w domain.ChatWake) bool {
+		return w.AgentID == a.AgentID && sameTerminal(w.TerminalID, a.TerminalID)
+	}
+	var seqs []int64
+	for _, w := range pending {
+		if mine(w) {
+			seqs = append(seqs, w.Seq)
+		}
+	}
+	if len(seqs) == 0 {
+		return nil
+	}
+	if err := d.opt.Chat.MoveWakes(ctx, a.AgentID, key, seqs); err != nil {
+		return err
+	}
+	for i := range pending {
+		if mine(pending[i]) {
+			pending[i].AgentID, pending[i].TerminalID = key, ""
+		}
 	}
 	return nil
 }
@@ -351,7 +390,10 @@ func (d *Daemon) chatWakeHeld(ctx context.Context, a domain.AgentTransition, now
 	}
 	if orchestrator {
 		// Its counter would never restart: only an ingested event does that,
-		// and none of its is. chatWakeCooldown is what bounds it.
+		// and none of its is. This is what bounds it instead.
+		if n, err := d.opt.Chat.WakesSince(ctx, d.chatKey(a), now.Add(-time.Hour)); err != nil || n >= chatOrchestratorHourly {
+			return "it was woken as often as it may be in one hour"
+		}
 		return ""
 	}
 	cfg, _, _ := d.snapshot()
@@ -538,6 +580,9 @@ func (d *Daemon) typeChatWake(ctx context.Context, actionID int64, a domain.Agen
 	d.noteTyped(a.AgentID, now)
 	if !d.isOrchestrator(a) {
 		d.advanceAutoPromptRate(ctx, a.AgentID, false, now)
+	} else if n, err := d.opt.Chat.WakesSince(ctx, key, now.Add(-time.Hour)); err == nil && n >= chatOrchestratorHourly {
+		slog.Warn("chat: the orchestrator was woken as often as it may be in one hour; further mentions wait. "+
+			"Is it answering another agent in a loop?", "wakes", n, "last", line)
 	}
 	slog.Info("chat: woke a mentioned agent", "agent", a.AgentID, "messages", len(seqs))
 	return nil

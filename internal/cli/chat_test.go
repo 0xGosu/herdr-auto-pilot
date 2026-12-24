@@ -321,13 +321,15 @@ func TestChatReadDropsTheWakesItShows(t *testing.T) {
 	}
 }
 
-// The orchestrator's wakes are kept under its name, not its pane.
+// The orchestrator's wakes are kept under its name; one from before hap adopted
+// the session waits under its pane until the daemon next looks.
 func TestTheOrchestratorsReadDropsItsWakes(t *testing.T) {
 	app, _ := chatApp(t)
 	runCLI(t, app, "chat", "channel", "create", "#general")
 	runCLI(t, app, "chat", "message", "send", "to:#general", "@orchestrator@laptop")
 	if err := app.Chat.RecordScan(t.Context(), 1, []domain.ChatWake{
-		{Seq: 1, Channel: "general", AgentID: domain.OrchestratorAgentName}}); err != nil {
+		{Seq: 1, Channel: "general", AgentID: domain.OrchestratorAgentName},
+		{Seq: 1, Channel: "general", AgentID: "w1:p9"}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HERDR_PANE_ID", "w1:p9")

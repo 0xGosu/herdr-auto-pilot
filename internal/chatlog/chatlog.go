@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS marks (
 	key   TEXT    PRIMARY KEY,
 	value INTEGER NOT NULL
 );
+-- woken: every wake of the last day (ClaimWakes), for the hourly cap.
+CREATE TABLE IF NOT EXISTS woken (
+	agent_id TEXT    NOT NULL,
+	at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS woken_agent ON woken(agent_id, at);
 -- A log written before mentions existed: what it already holds wakes nobody.
 INSERT INTO marks (key, value)
 	SELECT 'scan', COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0)
