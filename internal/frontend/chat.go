@@ -36,6 +36,10 @@ type ChatChannelRow struct {
 	domain.ChatChannel
 	// Messages is how many this machine holds.
 	Messages int
+	// Last is the newest of them (Seq 0: none), and New how many came after the
+	// last one seen. Only ChatOverview fills these.
+	Last domain.ChatMessage
+	New  int
 }
 
 // chatStore checks that chat is on and hands back the two halves of it: the

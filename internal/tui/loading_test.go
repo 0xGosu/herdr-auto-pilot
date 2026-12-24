@@ -64,7 +64,7 @@ func TestTheBodyIsALoadingScreenUntilTheFirstRefresh(t *testing.T) {
 	m.load.begin(time.Now().Add(-2 * time.Second))
 	m.load.report(loadProgress{done: 4, total: refreshSteps, label: "learned rules"})
 	view := m.View()
-	if !strings.Contains(view, "loading…  44%") || !strings.Contains(view, "learned rules") {
+	if !strings.Contains(view, "loading…  40%") || !strings.Contains(view, "learned rules") {
 		t.Fatalf("pre-refresh view lacks the progress:\n%s", view)
 	}
 	if strings.Contains(view, "no agents detected") {
@@ -99,7 +99,7 @@ func TestASlowRefreshIsShownInTheHeaderOnlyOnceSlow(t *testing.T) {
 	}
 	m.load.begin(time.Now().Add(-2 * slowLoadAfter))
 	m.load.report(loadProgress{done: 3, total: refreshSteps, label: "audit"})
-	if !strings.Contains(m.View(), "↻ 33%") {
+	if !strings.Contains(m.View(), "↻ 30%") {
 		t.Errorf("a slow refresh is not announced:\n%s", m.View())
 	}
 	m.load.end()

@@ -1053,6 +1053,12 @@ waking off.
 Messages are kept for 7 days, the newest 5000 per channel, in the state
 directory (`chat.db`) of the machine that sent them and of every machine that received them.
 
+**Watch it in the TUI.** The **Chat** tab of `hap tui` lists the channels with the
+newest messages, and `enter` opens one and follows it live. Scroll up to read back
+(it stops following), `end` returns to the latest. **NEW** counts what arrived since
+this TUI started and you have not opened yet. The tab only reads: it joins no
+channel and settles no mention. Post with `hap chat message send`.
+
 ### Chat across machines
 
 Machines find each other through the database they share, so this needs a remote

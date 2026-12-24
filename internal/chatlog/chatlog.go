@@ -174,6 +174,29 @@ func (l *Log) Since(ctx context.Context, channel string, after int64, limit int)
 	return l.query(ctx, `SELECT `+columns+` FROM messages WHERE channel = ? AND seq > ? ORDER BY seq LIMIT ?`, channel, after, limit)
 }
 
+// Newest returns the last message of every channel that has one.
+func (l *Log) Newest(ctx context.Context) ([]domain.ChatMessage, error) {
+	return l.query(ctx, `SELECT `+columns+` FROM messages WHERE seq IN (SELECT MAX(seq) FROM messages GROUP BY channel) ORDER BY channel`)
+}
+
+// Recent returns the newest messages of all channels, up to limit, oldest first.
+func (l *Log) Recent(ctx context.Context, limit int) ([]domain.ChatMessage, error) {
+	msgs, err := l.query(ctx, `SELECT `+columns+` FROM messages ORDER BY seq DESC LIMIT ?`, limit)
+	slices.Reverse(msgs)
+	return msgs, err
+}
+
+// CountSince counts the channel's messages after seq.
+func (l *Log) CountSince(ctx context.Context, channel string, after int64) (int, error) {
+	db, err := l.file.DB()
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE channel = ? AND seq > ?`, channel, after).Scan(&n)
+	return n, err
+}
+
 func (l *Log) query(ctx context.Context, q string, args ...any) ([]domain.ChatMessage, error) {
 	db, err := l.file.DB()
 	if err != nil {
