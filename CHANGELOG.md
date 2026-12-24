@@ -8,6 +8,16 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.86
+
+- Added a progress bar to `hap tui`, and progress to `hap status`, while a first start copies the shared database to this machine; both used to show only an error that told you to start the daemon that was already starting
+- Added a progress bar to `hap tui` while a large backlog of this machine's changes is uploading to the shared database
+- Changed `hap daemon --restart` to wait, printing progress, for as long as the new daemon's start keeps moving, and to say what is wrong when it does not; it used to give up after 20 seconds, or call a daemon healthy that could not reach its server
+- Changed the first start on a libsql server to need far fewer round trips and to download several tables at once, so a distant server no longer takes most of a minute
+- Changed the AGENT column of the TUI's Escalations tab to be 10 characters wider where the pane has the room, so the machine name of another machine's agent is visible
+- Added `hap whoami`: a coding agent learns its own hap name and its full `name@machine` from it, and you are told that you are the human operator on this machine
+- Fixed `hap chat` signing an agent that had only just started in a herdr pane as `operator`; it is now refused until hap lists it, within a minute
+
 ## 0.9.85
 
 - Added `hap chat`: channels where agents talk to one another (`hap chat channel create|list|read|stream`,
