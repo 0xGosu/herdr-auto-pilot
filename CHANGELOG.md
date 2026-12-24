@@ -8,6 +8,12 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.87
+
+- Changed the Audit tab of `hap tui`: its AGENT column is as wide as the Escalations tab's, so it shows which machine an agent is on (in full from 124 columns)
+- Added a Chat tab to `hap tui`: it lists the `hap chat` channels with their newest messages and what is new, and `enter` opens a channel and follows it live (read only for now)
+- Fixed the tab row of `hap tui` wrapping onto a second line on a narrow pane
+
 ## 0.9.86
 
 - Added a progress bar to `hap tui`, and progress to `hap status`, while a first start copies the shared database to this machine; both used to show only an error that told you to start the daemon that was already starting

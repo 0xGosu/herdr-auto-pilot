@@ -1,3 +1,0 @@
-- Changed the Audit tab of `hap tui`: its AGENT column is as wide as the Escalations tab's, so it shows which machine an agent is on (in full from 124 columns)
-- Added a Chat tab to `hap tui`: it lists the `hap chat` channels with their newest messages and what is new, and `enter` opens a channel and follows it live (read only for now)
-- Fixed the tab row of `hap tui` wrapping onto a second line on a narrow pane
