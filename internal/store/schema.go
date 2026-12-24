@@ -474,6 +474,14 @@ CREATE TABLE IF NOT EXISTS nodes (
 	-- publish their roster faster while anyone is (see daemon.rosterDemand).
 	watching_until INTEGER NOT NULL DEFAULT 0
 );
+-- The chat channels (hap chat), one list for the whole fleet: like signatures, a row
+-- belongs to no node, so there is no node_id here. The messages are NOT in this
+-- database (see internal/chatlog).
+CREATE TABLE IF NOT EXISTS chat_channels (
+	name TEXT PRIMARY KEY,
+	created_by TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
 `
 
 // columnAdd is one ALTER TABLE … ADD COLUMN a legacy database may still need.
@@ -829,7 +837,8 @@ func (s *Store) SchemaCurrent(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	return true, nil
+	// And the ones that are fleet-wide, so have no node_id to ask for.
+	return s.hasColumn(ctx, "chat_channels", "name")
 }
 
 // rebuildWithNodeID converts one legacy table to its node-keyed shape in a

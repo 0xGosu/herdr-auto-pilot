@@ -208,6 +208,9 @@ func TestAnInterruptedUploadResumesWithoutDuplicates(t *testing.T) {
 	importInto(t, a, legacy)
 	want := a.dump(t)
 	srv.FailAfter(3) // one whole batch, and a second that never commits
+	// A slow machine can spend the whole budget on the first batch, and Push then
+	// stops, satisfied, before the outage.
+	a.r.SetPushBudget(time.Hour)
 	if err := a.r.Push(); err == nil {
 		t.Fatal("the push was meant to be cut short")
 	}

@@ -96,6 +96,8 @@ func TestNodeRowIsNotRewrittenOnEveryHealthBeat(t *testing.T) {
 			first, got)
 	}
 
+	// The row carries the real clock, to the millisecond.
+	time.Sleep(2 * time.Millisecond)
 	h.daemon.maybeUpsertNode(base, base.Add(domain.NodeHeartbeat+time.Second))
 	if got := seen(); got.Equal(first) {
 		t.Error("last_seen did not move a full NodeHeartbeat later: the node would read as stale while alive")

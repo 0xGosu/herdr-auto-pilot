@@ -1097,11 +1097,15 @@ func newHarnessCore(t *testing.T, cfgTOML string, wrap func(*fakeHerdr) ports.He
 			t.Error("daemon Run did not return within 5s of cancel (background goroutine/timer leak?)")
 		}
 	})
-	// Give the control socket a moment to come up.
-	waitFor(t, time.Second, func() bool {
-		_, err := os.Stat(ctlPath)
-		return err == nil
-	})
+	// Not the control socket: that is up before the startup reconcile, which
+	// would then race the test for the first agent it adds (see Daemon.started).
+	select {
+	case <-d.started:
+	case <-runDone:
+		t.Fatal("daemon Run returned during startup")
+	case <-time.After(max(testutil.Scale(time.Second), waitForFloor)):
+		t.Fatal("daemon did not finish starting up")
+	}
 
 	return &harness{
 		t: t, daemon: d, store: fs, raw: raw, herdr: fh, events: fe, llm: fl,
@@ -3105,6 +3109,11 @@ func TestIdleTaskSourceMatchesAgentShortName(t *testing.T) {
 		cfg, _, _ := h.daemon.snapshot()
 		return len(cfg.TaskSources) == 1
 	})
+	// The reload ends with a reconcile, which would hand the task out a second
+	// time if it saw the agent. A nudge that does nothing is picked up only
+	// after it.
+	h.daemon.nudges <- control.KindFleetPush
+	waitFor(t, 2*time.Second, func() bool { return len(h.daemon.nudges) == 0 })
 
 	h.push("agent-15", "idle")
 	waitFor(t, 3*time.Second, func() bool { return len(h.herdr.sentInputs()) == 1 })
@@ -3587,9 +3596,11 @@ func TestIdleTaskGenAutoDismissesWhenAgentExits(t *testing.T) {
 
 	ctx := context.Background()
 	h.push("agent-exited", "idle")
+	// The row is written after the pending request is cleared, so only the row
+	// itself says the outcome was handled.
 	waitFor(t, 3*time.Second, func() bool {
-		pending, _ := h.raw.HasPendingLLMConsult(ctx, "agent-exited")
-		return !pending && len(tg.genCalls()) == 1
+		audits, _ := h.raw.AuditLog(ctx, 10)
+		return len(audits) > 0 && len(tg.genCalls()) == 1
 	})
 
 	if pending, _ := h.raw.PendingEscalations(ctx); len(pending) != 0 {

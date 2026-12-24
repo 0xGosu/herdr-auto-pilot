@@ -909,6 +909,9 @@ func buildCommands() {
 			Bare:    true,
 			Handler: streamOrchestrator,
 		},
+	}
+	commandList = append(commandList, chatCommands()...)
+	commandList = append(commandList, []Command{
 		{
 			Name:     "state-dir",
 			Group:    groupOperate,
@@ -1510,7 +1513,7 @@ func buildCommands() {
 			},
 			Handler: clearData,
 		},
-	}
+	}...)
 
 	commandIndex = make(map[string]*Command, len(commandList)*2)
 	for i := range commandList {

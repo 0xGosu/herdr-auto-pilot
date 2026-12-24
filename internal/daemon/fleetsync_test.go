@@ -466,13 +466,19 @@ func TestFleetSyncPauseAppliesUnderEveryEngine(t *testing.T) {
 func TestShutdownPushesUnderEveryEngine(t *testing.T) {
 	for _, engine := range []string{"libsql", "turso"} {
 		sync := &fakeFleetSync{}
+		writes := make(chan struct{}) // unbuffered: a send means the sync loop is serving
 		h := newHarnessCore(t, "", nil, &fakeLLM{}, &fakeLLM{}, nil, func(o *Options) {
 			o.FleetSync = sync
 			o.FleetEngine = engine
 			o.FleetSyncInterval = time.Hour
+			o.FleetWrites = writes
 		})
-		waitFor(t, 2*time.Second, func() bool { return h.daemon.fleetHealth() != nil })
-		h.stop()
+		select {
+		case writes <- struct{}{}:
+		case <-time.After(waitForFloor):
+			t.Fatalf("%s: the sync loop never started", engine)
+		}
+		h.stop() // well inside the push debounce, so the only push is the final one
 		if got := sync.pushes.Load(); got != 1 {
 			t.Errorf("%s: %d pushes at shutdown, want 1", engine, got)
 		}

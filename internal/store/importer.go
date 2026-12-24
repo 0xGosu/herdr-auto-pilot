@@ -358,6 +358,7 @@ func (im *importer) copySteps() []copyStep {
 		// ReadTaskList can no longer find. Stamped like every node-owned row, so
 		// the locator's node still resolves on the machine that owns the config.
 		{"task_lists", "node_id, name, agent_name, content, revision, updated_at", "node_id, name", nil, stampNode(self)},
+		{"chat_channels", "name, created_by, created_at", "name", nil, nil},
 		{"audit_log", auditCols, "id", nil, func(r row) {
 			old := r["id"].(int64)
 			id := im.nextID()

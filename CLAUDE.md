@@ -226,6 +226,19 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - Front ends poll a change token (`Store.Revision`, `frontend.App.ChangeKey`), one poll in flight. Config
   never enters the database; front ends draw ids from the daemon with no local fallback.
 
+### Chat (`hap chat`, `[chat]`)
+- Message bodies live in `<state>/chat.db` (`internal/chatlog`), never in the main store: the libsql replica
+  copies every table there to the server. Only `chat_channels` is in the store — fleet-wide, no `node_id`, and
+  listed by hand in `Store.SchemaCurrent` or an existing fleet never creates it.
+- A sender comes from `App.ChatSelf` (pane id → fresh roster), never from an argument; a pane nobody can vouch
+  for is refused, never signed `operator`. The orchestrator is `App.InOrchestratorPane`, never `App.Author`
+  (HAP_ACTOR sets that anywhere). The limit: a process that strips ALL of herdr's environment reads as the
+  operator — agents run as the same user, so this is identification, not a security boundary.
+- A body is untrusted: `domain.CleanChatBody` on every write AND arrival; `ChatMessage.Text` indents
+  continuation lines, and `Line` escapes backslashes, so a body cannot forge a message. A rune that shows
+  nothing on a terminal is dropped (`unprintable`): a model would still read it.
+- Machine-local SQLite files open through `internal/localdb`.
+
 ### agy
 herdr 0.9.5 reports agy's shell approval, question form and trust prompt `blocked`, its file prompts and
 everything else idle/done; forms are parsed structurally (`internal/domain/agy.go`,
@@ -312,6 +325,10 @@ points. **Test traps:** push cases must satisfy `parkedAndSettled` (pin the list
 - Socket paths: `testutil.SocketDir(t)`, never `t.TempDir()`. macOS temp paths: `filepath.EvalSymlinks`.
 - Real-subprocess code must tolerate a deleted cwd (`llm.Adapter.WorkDir`, `chdirStable`).
 - Keep both halves of control-test pairs.
+- `newHarness` returns once the daemon's startup passes are over (`Daemon.started`), so a pane or agent added
+  after it is seen once. The control socket is up earlier and does NOT mean ready. A reload ends with a reconcile
+  too: wait it out before pushing an agent. Before a second sweep, wait for what the first releases last
+  (`autoTaskClaimFor`), not for its audit row.
 - **fakeherdr traps:** `AddPane` is a plain shell — use `AddAgentPane` to push status; `events_lost` cases
   need `SetSubscribeReplay(false)`; adding a pane triggers a ~1s resubscribe. The fake implements no
   claude-typed-input setter (`TestReloadPushesClaudeTypedInputToTheHerdrAdapter` is the only proof).

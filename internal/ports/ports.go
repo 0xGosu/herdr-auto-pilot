@@ -305,6 +305,33 @@ type StreamLog interface {
 	ForgetMarks(ctx context.Context, prefix string, keep func(key string) bool) (int64, error)
 }
 
+// ChatLog is this machine's chat messages (internal/chatlog).
+type ChatLog interface {
+	// Append stores m, returning its sequence number here, or 0 when a message
+	// with the same ID is already stored.
+	Append(ctx context.Context, m domain.ChatMessage) (int64, error)
+	// Latest returns the channel's newest messages, up to limit, oldest first.
+	Latest(ctx context.Context, channel string, limit int) ([]domain.ChatMessage, error)
+	// Since returns up to limit of the channel's messages after seq, oldest first.
+	Since(ctx context.Context, channel string, after int64, limit int) ([]domain.ChatMessage, error)
+	// Head is the highest sequence number ever assigned (0 for a fresh log).
+	Head(ctx context.Context) (int64, error)
+	// SentSince counts the messages agent posted on node since the given time.
+	SentSince(ctx context.Context, node, agent string, since time.Time) (int, error)
+	// Counts returns how many retained messages each channel has.
+	Counts(ctx context.Context) (map[string]int, error)
+	// Prune deletes messages stored before cutoff.
+	Prune(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+// ChatChannelStore is the optional store capability behind the chat channel
+// list, which every machine sharing the store agrees on.
+type ChatChannelStore interface {
+	// CreateChatChannel registers a channel; false means it already existed.
+	CreateChatChannel(ctx context.Context, c domain.ChatChannel) (bool, error)
+	ChatChannels(ctx context.Context) ([]domain.ChatChannel, error)
+}
+
 // NotifyPort surfaces escalations and critical failures to the operator.
 type NotifyPort interface {
 	Notify(ctx context.Context, title, body string) error
