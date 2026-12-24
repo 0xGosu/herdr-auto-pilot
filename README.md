@@ -1081,7 +1081,8 @@ both are up. A message for a machine that is away waits on yours and is sent
 when it returns. In case yours is off by then, a message unconfirmed for a
 minute is **also put in the shared database**, readable by anyone who can read
 that database, until the other machine has it or for 7 days:
-`hap config set chat.offline_hold_days 0` keeps message text out of the database.
+`hap config set chat.offline_hold_days 0` keeps message text out of the database,
+and turning chat off takes back what waits there.
 
 To connect through a NAT, each machine asks a STUN server for its public address
 (Cloudflare's by default; `chat.stun_urls`, `none` for a local network only).

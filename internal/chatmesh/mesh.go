@@ -113,7 +113,10 @@ type Mesh struct {
 
 	peers   map[string]*peer
 	started bool // this process has cleared its predecessor's signals
-	expired time.Time
+	// withdrawn: chat is off and nothing of this machine's is left in the
+	// shared database.
+	withdrawn bool
+	expired   time.Time
 
 	mu     sync.Mutex
 	status []PeerStatus
@@ -246,12 +249,13 @@ func (m *Mesh) work(ctx context.Context) error {
 		m.disconnect()
 		m.peers = map[string]*peer{}
 		if !s.Enabled {
-			return nil
+			return m.withdraw(ctx, s, now)
 		}
 		// Still moves past what is posted now, so that switching to a shared
 		// database later does not send out what was said while chat was local.
 		return m.opt.Log.Address(ctx, m.opt.Self, nil, now)
 	}
+	m.withdrawn = false
 	live, err := m.meet(ctx, now)
 	if err != nil {
 		return err
@@ -286,6 +290,21 @@ func (m *Mesh) work(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// withdraw takes back everything this machine left in the shared database once
+// chat is off: messages nobody will fetch any more, since a machine without chat
+// is not read from, and the addresses in an unanswered offer. Nothing would
+// ever expire them otherwise.
+func (m *Mesh) withdraw(ctx context.Context, s Settings, now time.Time) error {
+	if m.withdrawn || !s.Remote {
+		return nil
+	}
+	_, err := m.opt.Store.ExpireHeldChat(ctx, now.Add(24*time.Hour)) // all of it
+	if err = errors.Join(err, m.opt.Store.ClearChatSignals(ctx, "")); err == nil {
+		m.withdrawn = true
+	}
+	return err
 }
 
 // meet refreshes who is out there and queues new messages for all of them. It

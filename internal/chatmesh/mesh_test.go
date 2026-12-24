@@ -470,6 +470,32 @@ func TestOneMachinesFailureDoesNotStopTheRest(t *testing.T) {
 	}
 }
 
+// A machine without chat is not read from, and one that is running cannot be
+// pruned: what it leaves behind when chat goes off would stay for good.
+func TestTurningChatOffTakesBackWhatWaits(t *testing.T) {
+	a, b := newMachines(t)
+	a.start() // b is up but never answers, so both an offer and a message wait
+	a.say("never mind")
+	left := func() (held, offers int) {
+		got, err := b.st.HeldChat(t.Context(), 10)
+		signals, err2 := b.st.ChatSignals(t.Context())
+		if err != nil || err2 != nil {
+			t.Fatal(err, err2)
+		}
+		return len(got), len(signals)
+	}
+	eventually(t, "both waiting", func() bool { held, offers := left(); return held == 1 && offers == 1 })
+	a.set(func(s *Settings) { s.Enabled = false }) // its nodes row still says it has chat, so b would see the message
+	eventually(t, "both taken back", func() bool { held, offers := left(); return held+offers == 0 })
+	settle()
+	if held, offers := left(); held+offers != 0 {
+		t.Errorf("%d message(s) and %d offer(s) came back", held, offers)
+	}
+	a.set(func(s *Settings) { s.Enabled = true })
+	b.start()
+	eventually(t, "delivered once chat is on again", is(b, "never mind"))
+}
+
 func TestALostConnectionComesBack(t *testing.T) {
 	a, b := newMachines(t)
 	a.start()

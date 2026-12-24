@@ -1954,7 +1954,7 @@ func ChatEgressNotice(cfg Config) string {
 		fmt.Fprintf(&b, "  - a message a machine has not confirmed within a minute, as readable text, to the shared database for up to %d day(s) "+
 			"(never: hap config set chat.offline_hold_days 0)\n", int(hold/(24*time.Hour)))
 	}
-	b.WriteString("Turn it off with `hap config set chat.enabled false`.")
+	b.WriteString("Turn it off with `hap config set chat.enabled false`, which also takes back what waits in the database.")
 	return b.String()
 }
 
