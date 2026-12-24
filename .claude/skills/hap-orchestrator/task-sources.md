@@ -71,7 +71,9 @@ NOBODY ASKED FOR and has named the wrong agent while doing it.
 ## prompting an agent directly
 
 Sometimes the task list cannot say it — a coordination instruction, a
-correction. Then, and only then, prompt the pane. Two things bite:
+correction. When chat is on, coordination between agents in one repository or on
+one goal goes to their channel ([chat.md](chat.md)). For the rest, and only then,
+prompt the pane. Two things bite:
 
 **A prompt to a busy agent is queued, not delivered.** It lands when the current
 turn ends. So a correction arrives alongside the thing it corrects, and must

@@ -59,7 +59,7 @@ func (d *Daemon) processChat(ctx context.Context, agents []domain.AgentTransitio
 		if err != nil {
 			return nil, err
 		}
-		agents = d.withoutOrchestrator(live)
+		agents = live
 		return agents, nil
 	}
 	if err := d.scanChat(ctx, cfg.Chat.WakeOnMention, list); err != nil {
@@ -140,7 +140,18 @@ func (d *Daemon) chatWakes(ctx context.Context, msgs []domain.ChatMessage, list 
 			due = nextEveryoneWake(last, now)
 			lastEveryone[m.Channel] = due
 		}
+		// Every machine's orchestrator has the same name, and waking one steers
+		// a herd: only its full name means this one. Recorded whether or not its
+		// session is there now, because hap brings it back.
+		if d.awaitsOrchestrator(agents, names) && containsFold(said.Full, domain.OrchestratorAgentName) &&
+			(m.NodeID != self || m.Agent != domain.OrchestratorAgentName) {
+			out = append(out, domain.ChatWake{Seq: m.Seq, Channel: m.Channel,
+				AgentID: domain.OrchestratorAgentName, Sender: m.Sender(), DueAt: now})
+		}
 		for _, a := range agents {
+			if d.isOrchestrator(a) {
+				continue
+			}
 			name := names[a.AgentID]
 			if name == "" || (m.NodeID == self && m.Agent == name) {
 				continue // nobody wakes itself
@@ -158,6 +169,30 @@ func (d *Daemon) chatWakes(ctx context.Context, msgs []domain.ChatMessage, list 
 		}
 	}
 	return out, nil
+}
+
+// awaitsOrchestrator reports that this machine has an orchestrator, or will once
+// full self-prompting is on. An agent of that name hap has not adopted is still
+// an ordinary agent, woken as one: a second wake would repeat the mention to it
+// once adopted.
+func (d *Daemon) awaitsOrchestrator(agents []domain.AgentTransition, names map[string]string) bool {
+	if d.orchestratorIdentity().Known() {
+		return true
+	}
+	cfg, _, _ := d.snapshot()
+	return cfg.FullSelfPrompting.OrchestratorConfigured() &&
+		!slices.ContainsFunc(agents, func(a domain.AgentTransition) bool {
+			return names[a.AgentID] == domain.OrchestratorAgentName
+		})
+}
+
+// chatKey is what a's wakes are kept under: its agent id, but the NAME of the
+// orchestrator, whose session hap may replace while a mention waits for it.
+func (d *Daemon) chatKey(a domain.AgentTransition) string {
+	if d.isOrchestrator(a) {
+		return domain.OrchestratorAgentName
+	}
+	return a.AgentID
 }
 
 // nextEveryoneWake is when an @channel sent now may wake the channel, given
@@ -212,9 +247,10 @@ func (d *Daemon) wakeMentioned(ctx context.Context, onlyNew bool, list agentList
 	now := d.opt.Clock.Now()
 	queued := false
 	for _, a := range agents {
-		due, stale := dueWakes(pending, a, now)
+		key := d.chatKey(a)
+		due, stale := dueWakes(pending, key, a.TerminalID, now)
 		if len(stale) > 0 {
-			if err := d.opt.Chat.ClaimWakes(ctx, a.AgentID, stale, time.Time{}); err != nil {
+			if err := d.opt.Chat.ClaimWakes(ctx, key, stale, time.Time{}); err != nil {
 				return err
 			}
 		}
@@ -243,13 +279,13 @@ func (d *Daemon) wakeMentioned(ctx context.Context, onlyNew bool, list agentList
 	return nil
 }
 
-// dueWakes splits out agent a's wakes that are due now, and the seqs of those
-// meant for a previous tenant of its pane.
-func dueWakes(pending []domain.ChatWake, a domain.AgentTransition, now time.Time) (due []domain.ChatWake, stale []int64) {
+// dueWakes splits out the wakes kept under key (chatKey) that are due now, and
+// the seqs of those meant for a previous tenant of the agent's pane.
+func dueWakes(pending []domain.ChatWake, key, terminal string, now time.Time) (due []domain.ChatWake, stale []int64) {
 	for _, w := range pending {
 		switch {
-		case w.AgentID != a.AgentID:
-		case !sameTerminal(w.TerminalID, a.TerminalID):
+		case w.AgentID != key:
+		case !sameTerminal(w.TerminalID, terminal):
 			stale = append(stale, w.Seq)
 		case !w.DueAt.After(now):
 			due = append(due, w)
@@ -267,8 +303,11 @@ func (d *Daemon) chatWakeHeld(ctx context.Context, a domain.AgentTransition, now
 	if !autoSendParked(a.Status) {
 		return "it is " + a.Status
 	}
-	if d.isOrchestrator(a) {
-		return "it is the orchestrator"
+	orchestrator := d.isOrchestrator(a)
+	if orchestrator {
+		if why := d.orchestratorChatHeld(); why != "" {
+			return why
+		}
 	}
 	if d.paneBusy(a.AgentID) {
 		return "hap is already working in its pane"
@@ -279,17 +318,22 @@ func (d *Daemon) chatWakeHeld(ctx context.Context, a domain.AgentTransition, now
 	if now.Sub(sent) < chatAfterSend {
 		return "hap has just typed into its pane"
 	}
-	if last, err := d.opt.Chat.LastWake(ctx, a.AgentID); err != nil || now.Sub(last) < chatWakeCooldown {
+	if last, err := d.opt.Chat.LastWake(ctx, d.chatKey(a)); err != nil || now.Sub(last) < chatWakeCooldown {
 		return "it was woken a moment ago"
 	}
 	if kill, err := d.opt.Store.LatestKillEvent(ctx); err != nil || domain.KillStateActive(kill) {
 		return "hap is paused"
 	}
-	if off, err := d.opt.Store.AgentDisabled(ctx, a.AgentID); err != nil || off {
-		return "it is disabled"
-	}
-	if off, err := d.opt.Store.AgentSnoozed(ctx, a.AgentID); err != nil || off {
-		return "it is snoozed"
+	// Neither says anything about the orchestrator: hap disables its pane itself,
+	// to keep every other path out, and a snooze would never lift, because no
+	// event of its is ingested.
+	if !orchestrator {
+		if off, err := d.opt.Store.AgentDisabled(ctx, a.AgentID); err != nil || off {
+			return "it is disabled"
+		}
+		if off, err := d.opt.Store.AgentSnoozed(ctx, a.AgentID); err != nil || off {
+			return "it is snoozed"
+		}
 	}
 	if wait, err := d.opt.Store.AgentWaitFor(ctx, a.AgentID); err != nil || wait.Active(now) {
 		return "it declared a wait"
@@ -305,6 +349,11 @@ func (d *Daemon) chatWakeHeld(ctx context.Context, a domain.AgentTransition, now
 	}) {
 		return "it has not started the task it was handed"
 	}
+	if orchestrator {
+		// Its counter would never restart: only an ingested event does that,
+		// and none of its is. chatWakeCooldown is what bounds it.
+		return ""
+	}
 	cfg, _, _ := d.snapshot()
 	if !d.limitsInert(ctx, cfg) {
 		if rate, err := d.opt.Store.GetAgentRate(ctx, a.AgentID); err != nil || rate.Paused {
@@ -314,6 +363,36 @@ func (d *Daemon) chatWakeHeld(ctx context.Context, a domain.AgentTransition, now
 		}, false); !ok {
 			return "it reached the automatic prompt limit"
 		}
+	}
+	return ""
+}
+
+// orchestratorChatHeld says why a mention must not reach the orchestrator yet,
+// "" when it may. Its session is told to do nothing while full self-prompting is
+// off, so a mention waits for the mode, and for the brief or the message that
+// wakes the session, which must be read first — until hap gives up sending that
+// one, since a mention is then the only thing that can still reach the session.
+//
+// An ADOPTED session (one hap did not start) is woken too: nothing else of hap's
+// is typed into it, but here someone addressed it by name.
+//
+// It asks for no pass in flight because a pass types into the same pane off the
+// select loop. One only ever STARTS on that loop, where a chat wake is typed too.
+func (d *Daemon) orchestratorChatHeld() string {
+	cfg, _, _ := d.snapshot()
+	if !d.orchestratorModeOn(cfg) {
+		return "full self-prompting is off, so the orchestrator is standing down"
+	}
+	d.orch.mu.Lock()
+	defer d.orch.mu.Unlock()
+	id := d.orch.id
+	switch {
+	case d.orch.running:
+		return "hap is setting the orchestrator up"
+	case !id.Briefed && id.BriefAttempts < orchestratorBriefAttempts:
+		return "the orchestrator has not had its brief"
+	case orchestratorNudgeOwed(id, false):
+		return "the orchestrator has not been told to resume"
 	}
 	return ""
 }
@@ -329,6 +408,14 @@ func (d *Daemon) chatComposerRefusal(ctx context.Context, a domain.AgentTransiti
 	pane, err := d.readVisible(ctx, a.PaneID, d.opt.PaneReadLines)
 	if err != nil {
 		return fmt.Errorf("its pane could not be read: %w", err)
+	}
+	if d.isOrchestrator(a) {
+		// The proof its brief is sent on. Not the classifier, which its
+		// transcript, full of other agents' prompts, would mislead.
+		if sess, ok := domain.ClaudeSessionFromPane(pane); !ok || !sess.ComposerEmpty {
+			return errors.New("the orchestrator's composer is not free")
+		}
+		return nil
 	}
 	if domain.ClaudeFolderTrustStanding(a.AgentType, pane) {
 		return errClaudeFolderTrust
@@ -383,7 +470,8 @@ func (d *Daemon) chatWakeAction(ctx context.Context, a domain.AgentAction) (stri
 	if err != nil {
 		return "", err
 	}
-	due, _ := dueWakes(pending, live, now)
+	key := d.chatKey(live)
+	due, _ := dueWakes(pending, key, live.TerminalID, now)
 	line, seqs := domain.ChatWakeLine(due)
 	if line == "" {
 		return "", nil // it read the channel meanwhile
@@ -392,13 +480,17 @@ func (d *Daemon) chatWakeAction(ctx context.Context, a domain.AgentAction) (stri
 		// The same text would be refused every time, so the wakes go too.
 		slog.Info("chat: a wake was refused by a never-auto pattern", "agent", live.AgentID, "line", line)
 		return "", errors.Join(errors.New("the wake line matches a never-auto pattern"),
-			d.opt.Chat.ClaimWakes(ctx, live.AgentID, seqs, time.Time{}))
+			d.opt.Chat.ClaimWakes(ctx, key, seqs, time.Time{}))
 	}
 
+	if d.isOrchestrator(live) {
+		// Its pane is disabled on purpose, so the barrier below would refuse.
+		return "", d.typeChatWake(ctx, a.ID, live, key, line, seqs, now)
+	}
 	// Inside the per-agent lifecycle barrier, like every other delivery.
 	var inner error
 	disabled, err := d.opt.Store.WithAgentAutomation(ctx, live.AgentID, func() {
-		inner = d.typeChatWake(ctx, a.ID, live, line, seqs, now)
+		inner = d.typeChatWake(ctx, a.ID, live, key, line, seqs, now)
 	})
 	switch {
 	case err != nil:
@@ -410,7 +502,7 @@ func (d *Daemon) chatWakeAction(ctx context.Context, a domain.AgentAction) (stri
 }
 
 func (d *Daemon) typeChatWake(ctx context.Context, actionID int64, a domain.AgentTransition,
-	line string, seqs []int64, now time.Time) error {
+	key, line string, seqs []int64, now time.Time) error {
 
 	if !d.acquirePane(a.AgentID) {
 		return errors.New("hap is already working in its pane")
@@ -435,7 +527,7 @@ func (d *Daemon) typeChatWake(ctx context.Context, actionID int64, a domain.Agen
 		d.opt.Store.UpdateAuditStatus(ctx, auditID, domain.AuditStatusIgnored)
 		return fmt.Errorf("recording the delivery attempt: %w", err)
 	}
-	if err := d.opt.Chat.ClaimWakes(ctx, a.AgentID, seqs, now); err != nil {
+	if err := d.opt.Chat.ClaimWakes(ctx, key, seqs, now); err != nil {
 		d.opt.Store.UpdateAuditStatus(ctx, auditID, domain.AuditStatusIgnored)
 		return fmt.Errorf("claiming the mention: %w", err)
 	}
@@ -443,10 +535,17 @@ func (d *Daemon) typeChatWake(ctx context.Context, actionID int64, a domain.Agen
 		d.opt.Store.UpdateAuditStatus(ctx, auditID, domain.AuditStatusIgnored)
 		return fmt.Errorf("typing the wake: %w", err)
 	}
-	d.mu.Lock()
-	d.lastAutoSend[a.AgentID] = now
-	d.mu.Unlock()
-	d.advanceAutoPromptRate(ctx, a.AgentID, false, now)
+	d.noteTyped(a.AgentID, now)
+	if !d.isOrchestrator(a) {
+		d.advanceAutoPromptRate(ctx, a.AgentID, false, now)
+	}
 	slog.Info("chat: woke a mentioned agent", "agent", a.AgentID, "messages", len(seqs))
 	return nil
+}
+
+// noteTyped starts chatAfterSend for the agent.
+func (d *Daemon) noteTyped(agentID string, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lastAutoSend[agentID] = now
 }

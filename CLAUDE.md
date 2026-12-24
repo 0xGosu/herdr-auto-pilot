@@ -244,6 +244,11 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - A body is untrusted: `domain.CleanChatBody` on every write AND arrival; `ChatMessage.Text` indents
   continuation lines, and `Line` escapes backslashes, so a body cannot forge a message. A rune that shows
   nothing on a terminal is dropped (`unprintable`): a model would still read it.
+- A mention wakes the orchestrator too, by its FULL name only (`ChatMentions.Full`): the one exception to hap ignoring
+  it, so both `processChat` callers pass the UNFILTERED listing. Its gates are `orchestratorChatHeld` instead of
+  disabled, snoozed and the rate counter (no event of its is ingested, so none would ever lift); its screen proof is the
+  brief's. Its wakes are keyed by NAME (`chatKey`, and `ChatRead`), since hap replaces its session.
+  Its playbook is `.claude/skills/hap-orchestrator/chat.md`.
 - Machine-local SQLite files open through `internal/localdb`.
 - Mention wake (`daemon/chat.go`): the pane gets `domain.ChatWakeLine` only, never the body, and the sender in it
   is reduced to name characters (another machine wrote it). Each message is searched ONCE (`RecordScan` moves

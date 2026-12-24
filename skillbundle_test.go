@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -70,6 +71,33 @@ func TestOrchestratorSkillTreeIsEmbeddedWholly(t *testing.T) {
 	}
 	if !strings.Contains(string(doc), "name: hap-orchestrator") {
 		t.Errorf("the embedded document does not carry the hap-orchestrator frontmatter:\n%.200s", doc)
+	}
+}
+
+// A reference nothing links is never read, and a link to a file that is not
+// there sends the session after nothing.
+func TestOrchestratorSkillLinksResolve(t *testing.T) {
+	files := orchestratorTreeFiles(t)
+	link := regexp.MustCompile(`\]\(([\w-]+\.md)(?:#[\w-]+)?\)`)
+	fromIndex := map[string]bool{SkillFileName: true}
+	for _, name := range files {
+		doc, err := orchestratorSkillFS.ReadFile(orchestratorSkillRoot + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range link.FindAllStringSubmatch(string(doc), -1) {
+			if !slices.Contains(files, m[1]) {
+				t.Errorf("%s links %s, which is not in the bundle", name, m[1])
+			}
+			if name == SkillFileName {
+				fromIndex[m[1]] = true
+			}
+		}
+	}
+	for _, name := range files {
+		if !fromIndex[name] {
+			t.Errorf("%s does not link %s", SkillFileName, name)
+		}
 	}
 }
 

@@ -90,7 +90,7 @@ type OrchestratorIdentity struct {
 func (id OrchestratorIdentity) Known() bool { return id.PaneID != "" }
 
 // HapBriefed reports whether hap itself delivered this session's brief — the
-// only sessions it types anything further into. An ADOPTED session is recorded
+// only sessions it types anything further into, chat mentions aside. An ADOPTED session is recorded
 // as Briefed with no attempts (hap never sent it anything), and a delivered
 // brief always counts its attempt first, so the pair tells them apart in
 // identity files written before this existed too. A Reclaimed session is one
