@@ -2493,6 +2493,11 @@ func TestConfigFieldRegistryParity(t *testing.T) {
 		"agents.claude_typed_input": "true",
 		"chat.enabled":              "true",
 		"chat.wake_on_mention":      "false",
+		"chat.offline_hold_days":    "3",
+		"chat.stun_urls":            "stun:stun.example.com:3478",
+		"chat.turn_url":             "turn.example.com:3478",
+		"chat.turn_username":        "someone",
+		"chat.turn_password":        "secret",
 		// The action seeds ship OFF, so the sample is the opt-in value: it is
 		// the setting that changes behaviour, and the one worth round-tripping.
 		"safety.enable_never_auto_action_seeds": "true",
@@ -2525,10 +2530,97 @@ func TestConfigFieldRegistryParity(t *testing.T) {
 	// (2) SetField accepts a valid sample for every key.
 	app, _ := testApp(t)
 	ctx := context.Background()
-	for _, key := range frontend.ConfigFieldKeys {
+	// The chat relay is refused without a shared database; samples follow it.
+	for _, kv := range [][2]string{{"database.libsql_url", "libsql://hap.example.com"}, {"database.engine", "libsql"}} {
+		if _, err := app.SetField(ctx, kv[0], kv[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range slices.Sorted(slices.Values(frontend.ConfigFieldKeys)) {
 		if _, err := app.SetField(ctx, key, samples[key]); err != nil {
 			t.Errorf("SetField(%s, %q) rejected a valid value: %v", key, samples[key], err)
 		}
+	}
+}
+
+// A relay cannot help while machines have no way to find each other, so setting
+// one says what is missing first, with the commands.
+func TestTheChatRelayNeedsASharedDatabase(t *testing.T) {
+	app, _ := testApp(t)
+	ctx := context.Background()
+	set := func(key, value string) error { _, err := app.SetField(ctx, key, value); return err }
+	refused := func(when string, wants ...string) {
+		t.Helper()
+		for _, key := range []string{"chat.turn_url", "chat.turn_username", "chat.turn_password"} {
+			err := set(key, "turn.example.com:3478")
+			if err == nil {
+				t.Fatalf("%s: %s was accepted", when, key)
+			}
+			for _, want := range append(wants, key, "hap config set database.libsql_url", "hap config set database.engine libsql", "hap daemon --restart") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: %q is missing from: %v", when, want, err)
+				}
+			}
+			if err := set(key, ""); err != nil {
+				t.Errorf("%s: clearing %s was refused: %v", when, key, err)
+			}
+		}
+	}
+	refused("sqlite", `database.engine is "sqlite"`)
+	if err := set("database.engine", "libsql"); err != nil {
+		t.Fatal(err)
+	}
+	refused("libsql without a url", "database.libsql_url is not set")
+	for _, kv := range [][2]string{{"database.libsql_url", "libsql://hap.example.com"}, {"chat.turn_url", "turn.example.com:3478"},
+		{"chat.turn_username", "someone"}, {"chat.turn_password", "hunter2"}} {
+		if err := set(kv[0], kv[1]); err != nil {
+			t.Fatalf("with a shared database, %s: %v", kv[0], err)
+		}
+	}
+	cfg, err := app.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Chat.TurnURL != "turn:turn.example.com:3478" || !cfg.Chat.TurnReady() {
+		t.Errorf("stored %+v", cfg.Chat)
+	}
+	if got := frontend.FieldValue(cfg, "chat.turn_password"); got != "(set)" {
+		t.Errorf("the password is shown as %q", got)
+	}
+	for _, bad := range []string{"http://turn.example.com", "turn:", "turn:a b"} {
+		if set("chat.turn_url", bad) == nil {
+			t.Errorf("turn_url %q was accepted", bad)
+		}
+	}
+	// Back to a local database: the settings stay, and stop nothing.
+	if err := set("database.engine", "sqlite"); err != nil {
+		t.Errorf("a stored relay blocks switching back: %v", err)
+	}
+}
+
+func TestChatServerSettings(t *testing.T) {
+	app, _ := testApp(t)
+	ctx := context.Background()
+	for _, c := range []struct{ set, want string }{
+		{"stun.a.com:1, stuns:b.com", "stun:stun.a.com:1,stuns:b.com"}, {"none", "none"}, {"", "none"},
+	} {
+		if _, err := app.SetField(ctx, "chat.stun_urls", c.set); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, _ := app.Config(); frontend.FieldValue(cfg, "chat.stun_urls") != c.want {
+			t.Errorf("%q reads back as %q", c.set, frontend.FieldValue(cfg, "chat.stun_urls"))
+		}
+	}
+	if got := frontend.FieldValue(config.Default(), "chat.stun_urls"); got != config.DefaultChatStunURL {
+		t.Errorf("default STUN server %q", got)
+	}
+	for _, bad := range []string{"-1", "31", "x"} {
+		if _, err := app.SetField(ctx, "chat.offline_hold_days", bad); err == nil {
+			t.Errorf("offline_hold_days %s was accepted", bad)
+		}
+	}
+	if (config.Chat{OfflineHoldDays: -5}).HoldFor() != 0 || (config.Chat{OfflineHoldDays: 900}).HoldFor() != config.MaxChatHoldDays*24*time.Hour {
+		t.Error("a hand-edited offline_hold_days is not bounded")
 	}
 }
 
@@ -2615,6 +2707,10 @@ func TestFieldTUIEditableClassification(t *testing.T) {
 		"database.libsql_url":         true,
 		"database.libsql_auth_token":  true,
 		"database.node_label":         true,
+		"chat.stun_urls":              true,
+		"chat.turn_url":               true,
+		"chat.turn_username":          true,
+		"chat.turn_password":          true,
 	}
 	for _, f := range frontend.ConfigFields {
 		// Assert the DECLARED flag, not the accessor's output. A hidden
@@ -2682,6 +2778,11 @@ func TestTUIHiddenConfigFields(t *testing.T) {
 		"database.turso_sync_interval_seconds":  true,
 		"database.libsql_auth_token":            true,
 		"database.libsql_poll_interval_seconds": true,
+		// Set once, from a provider's page, and one of them is a secret.
+		"chat.stun_urls":     true,
+		"chat.turn_url":      true,
+		"chat.turn_username": true,
+		"chat.turn_password": true,
 		// Eight color strings would bury the settings a TUI operator actually
 		// reaches for, but they stay registered so `hap config set` reaches them.
 		"tui.palette.title":   true,

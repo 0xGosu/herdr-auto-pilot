@@ -74,6 +74,9 @@ type DaemonHealth struct {
 	// FleetSyncLine describes the shared database's sync state under the
 	// turso engine ("" under the local engine).
 	FleetSyncLine string
+	// ChatLines describe `hap chat` between machines: who is connected, and what
+	// keeps it on this machine. Empty while chat is off.
+	ChatLines []string
 	// FleetSyncBootstrapping: the daemon is still waiting for Turso Cloud to
 	// hand over the initial database and has not started monitoring anything.
 	// It is a DIFFERENT state from a degraded sync and needs its own words:
@@ -177,6 +180,7 @@ func (a *App) AssessDaemonHealth() DaemonHealth {
 			h.EmbedderDiagLines = rec.EmbedderDiagLines()
 			h.BinaryReplaced = rec.BinaryReplaced
 			h.FleetSyncLine = rec.FleetSync.Line(now)
+			h.ChatLines = rec.Chat.Lines()
 			h.FleetSyncDegraded = rec.FleetSync.Degraded()
 			h.FleetSyncPaused = rec.FleetSync != nil && rec.FleetSync.Paused
 			h.FleetSyncBootstrapping = rec.FleetSync != nil && !rec.FleetSync.Bootstrapped

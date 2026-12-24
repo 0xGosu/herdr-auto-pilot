@@ -26,7 +26,7 @@ var nodeScopedTables = map[string]bool{
 	"task_reservations": true, "llm_requests": true, "llm_decisions": true, "llm_retries": true,
 	"corrections": true, "kill_events": true, "audit_log": true, "agent_actions": true,
 	"agent_roster": true, "agent_roster_tombstones": true, "herdr_locations": true, "roster_meta": true, "nodes": true,
-	"task_lists": true, "legacy_imports": true,
+	"task_lists": true, "legacy_imports": true, "chat_signals": true, "chat_held": true,
 }
 
 // explicitIDTables are the INTEGER PRIMARY KEY tables: an INSERT must name id
@@ -86,8 +86,26 @@ var nodeScopeExemptions = map[string]string{
 	"FleetAgentNames#1":              "fleet read: every node's names, keyed by (node, agent)",
 	"DisabledAgentsAll#1":            "fleet read: every node's disabled agents, keyed by (node, agent)",
 	"SnoozedAgentsAll#1":             "fleet read: every node's snoozed agents, keyed by (node, agent)",
+	"ExpireHeldChat#1":               "by from_node (chatPeerStatements)",
 	"WaitingAgentsAll#1":             "fleet read: every node's declared waits, keyed by (node, agent)",
 }
+
+// chatPeerStatements lists every statement on the tables that pass letters
+// between two nodes, where naming node_id proves nothing: it is the recipient
+// there, not the owner. The value is which column must be bound to s.self.
+var chatPeerStatements = map[string]string{
+	"PutChatSignal#1":    "from_node", // writes a row FOR another node
+	"ClearChatSignals#1": "from_node",
+	"ChatSignals#1":      "node_id",
+	"HoldChat#1":         "from_node", // writes a row FOR another node
+	"HeldChat#1":         "node_id",
+	"TakeHeldChat#1":     "node_id", // deletes a row another node wrote, once stored
+	"DropHeldChat#1":     "from_node",
+	"ExpireHeldChat#1":   "from_node",
+	"PruneOfflineNode":   "", // `hap nodes prune`: both sides of the node being removed
+}
+
+var chatPeerTableRE = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+chat_(?:signals|held)\b`)
 
 // sqlVerbRE recognises a flattened argument as a SQL statement.
 var sqlVerbRE = regexp.MustCompile(`(?is)^\s*(SELECT|INSERT|UPDATE|DELETE|WITH|PRAGMA)\b`)
@@ -153,7 +171,7 @@ func TestEveryNodeOwnedStatementIsNodeScoped(t *testing.T) {
 			return " ? "
 		}
 	}
-	used := map[string]bool{}
+	used, chatPeerUsed := map[string]bool{}, map[string]bool{}
 	for _, f := range files {
 		for _, d := range f.Decls {
 			fd, ok := d.(*ast.FuncDecl)
@@ -179,6 +197,20 @@ func TestEveryNodeOwnedStatementIsNodeScoped(t *testing.T) {
 				}
 				ordinal++
 				key := fmt.Sprintf("%s#%d", fd.Name.Name, ordinal)
+				if chatPeerTableRE.MatchString(sqlText) {
+					if k := fd.Name.Name; chatPeerStatements[k] == "" {
+						if _, whole := chatPeerStatements[k]; whole {
+							key = k
+						}
+					}
+					chatPeerUsed[key] = true
+					if side, listed := chatPeerStatements[key]; !listed {
+						t.Errorf("%s touches a chat table that passes rows between nodes: add it to chatPeerStatements with the side s.self is on:\n%s",
+							key, strings.TrimSpace(sqlText))
+					} else if side != "" && boundTo(sqlText, side, call.Args) != "s.self" {
+						t.Errorf("%s must bind s.self to %s, not %q:\n%s", key, side, boundTo(sqlText, side, call.Args), strings.TrimSpace(sqlText))
+					}
+				}
 				lower := strings.ToLower(sqlText)
 				var touched []string
 				for _, m := range tableRE.FindAllStringSubmatch(sqlText, -1) {
@@ -216,11 +248,40 @@ func TestEveryNodeOwnedStatementIsNodeScoped(t *testing.T) {
 			})
 		}
 	}
+	for key := range chatPeerStatements {
+		if !chatPeerUsed[key] {
+			t.Errorf("chatPeerStatements %q matched no statement; drop the entry", key)
+		}
+	}
 	for key, why := range nodeScopeExemptions {
 		if !used[key] {
 			t.Errorf("exemption %q (%s) matched no statement — the function changed or the statement is scoped now; drop the entry", key, why)
 		}
 	}
+}
+
+// boundTo returns the Go expression bound to column in a statement of plain ?
+// placeholders: "column = ?", or the column's place in an INSERT.
+func boundTo(sqlText, column string, args []ast.Expr) string {
+	at := -1
+	if m := regexp.MustCompile(`(?is)INSERT INTO \w+ \(([^)]*)\)`).FindStringSubmatch(sqlText); m != nil {
+		for i, c := range strings.Split(m[1], ",") {
+			if strings.TrimSpace(c) == column {
+				at = i
+			}
+		}
+	} else if i := strings.Index(sqlText, column+" = ?"); i >= 0 {
+		at = strings.Count(sqlText[:i], "?")
+	}
+	if at < 0 || at+2 >= len(args) { // ctx, the statement, then the bindings
+		return ""
+	}
+	sel, ok := args[at+2].(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	x, _ := sel.X.(*ast.Ident)
+	return x.Name + "." + sel.Sel.Name
 }
 
 func openRawSQLite(t *testing.T, path string) (*sql.DB, error) {

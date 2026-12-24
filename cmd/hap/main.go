@@ -21,6 +21,7 @@ import (
 	skilldoc "github.com/0xGosu/herdr-auto-pilot"
 	"github.com/0xGosu/herdr-auto-pilot/internal/buildinfo"
 	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
+	"github.com/0xGosu/herdr-auto-pilot/internal/chatmesh/webrtc"
 	"github.com/0xGosu/herdr-auto-pilot/internal/cli"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/control"
@@ -652,6 +653,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 		Events:            herdr.NewSubscriber(socketPath, cliAdapter),
 		Stream:            events,
 		Chat:              chat,
+		ChatTransport:     webrtc.New(),
 		// Socket first, CLI as the transport backstop: `notification.show`
 		// answers whether the toast was actually painted, which is the
 		// difference between "the operator was told about this escalation" and

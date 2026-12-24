@@ -170,9 +170,8 @@ func TestStreamPruneRunsOnceADay(t *testing.T) {
 // The chat log ages out on the same daily pass, whether or not there is an
 // event log beside it.
 func TestStreamPruneCoversTheChatLog(t *testing.T) {
-	h := newHarness(t, "")
-	log := &pruneCountingChat{}
-	h.daemon.opt.Chat = log
+	log, fl := &pruneCountingChat{}, &fakeLLM{}
+	h := newHarnessCore(t, "", nil, fl, fl, nil, func(o *Options) { o.Chat = log })
 	h.daemon.maybePruneStream(time.Now())
 	waitFor(t, 2*time.Second, func() bool { return log.pruned.Load() == 1 })
 }

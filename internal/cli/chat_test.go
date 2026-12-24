@@ -11,6 +11,7 @@ import (
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
 	"github.com/0xGosu/herdr-auto-pilot/internal/cli"
+	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
 	"github.com/0xGosu/herdr-auto-pilot/internal/store"
@@ -286,5 +287,40 @@ func TestChatReadDropsTheWakesItShows(t *testing.T) {
 	runCLI(t, app, "chat", "channel", "read", "#general", "--limit", "1")
 	if pend() != 1 {
 		t.Errorf("%d wakes left after seeing one of two messages, want 1", pend())
+	}
+}
+
+func TestTheRelayPasswordIsNeverPrinted(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "config", "set", "database.libsql_url", "libsql://hap.example.com")
+	runCLI(t, app, "config", "set", "database.engine", "libsql")
+	out := runCLI(t, app, "config", "set", "chat.turn_password", "hunter2") + runCLI(t, app, "config", "fields")
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("printed:\n%s", out)
+	}
+}
+
+// The operator learns what leaves the machine from whichever command starts it.
+func TestTurningChatOnSaysWhatItSends(t *testing.T) {
+	app, _ := chatApp(t) // chat is on, the database local
+	var notes bytes.Buffer
+	defer cli.SetDeprecationOutput(&notes)()
+	said := func(args ...string) bool {
+		notes.Reset()
+		runCLI(t, app, "config", append([]string{"set"}, args...)...)
+		return strings.Contains(notes.String(), config.DefaultChatStunURL)
+	}
+	if said("chat.enabled", "true") {
+		t.Errorf("a local chat announced: %s", notes.String())
+	}
+	runCLI(t, app, "config", "set", "database.libsql_url", "libsql://hap.example.com")
+	if !said("database.engine", "libsql") {
+		t.Errorf("sharing the database with chat on said only: %s", notes.String())
+	}
+	if !said("chat.enabled", "true") {
+		t.Errorf("turning chat on said only: %s", notes.String())
+	}
+	if said("chat.enabled", "false") {
+		t.Errorf("turning chat off announced: %s", notes.String())
 	}
 }

@@ -6748,6 +6748,10 @@ func (m Model) editSelectedRule() (tea.Model, tea.Cmd) {
 				return actionResultMsg{err: err}
 			}
 			msg := key + " updated"
+			if cfg, err := app.Config(); key == "chat.enabled" && err == nil && config.ChatEgressNotice(cfg) != "" {
+				// One truncated row: the CLI prints the whole notice.
+				msg += " — other machines and the STUN server are contacted now (README: Chat across machines)"
+			}
 			if !reloaded {
 				msg += " (saved — no daemon running)"
 			}

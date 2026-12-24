@@ -188,6 +188,33 @@ func ChatLabel(raw string) string {
 	return s
 }
 
+var chatAgentRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// ChatFromPeer checks a message another machine sent, whose build is not this
+// one's to trust: everything a reader will see is cleaned or refused, and the
+// sending machine is whoever the connection or the database says it is, never
+// what the message claims. label is that machine's name, "" when unknown.
+func ChatFromPeer(m ChatMessage, nodeID, label string, now time.Time) (ChatMessage, error) {
+	if m.ID == "" || len(m.ID) > 64 {
+		return m, errors.New("the message has no usable id")
+	}
+	if !chatAgentRE.MatchString(m.Agent) {
+		return m, fmt.Errorf("%q is not an agent name", ChatLabel(m.Agent))
+	}
+	var err error
+	if m.Channel, err = NormalizeChatChannel(m.Channel); err != nil {
+		return m, err
+	}
+	if m.Body, err = CleanChatBody(m.Body); err != nil {
+		return m, err
+	}
+	if m.SentAt.After(now) {
+		m.SentAt = now // that machine's clock is ahead
+	}
+	m.Seq, m.NodeID, m.Machine = 0, nodeID, ChatMachine(label, "", nodeID)
+	return m, nil
+}
+
 // ChatMachine is a machine's name in a sender: its configured label, else its
 // hostname, else its node id.
 func ChatMachine(label, hostname, nodeID string) string {

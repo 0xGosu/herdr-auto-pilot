@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/buildinfo"
+	"github.com/0xGosu/herdr-auto-pilot/internal/chatmesh"
 	"github.com/0xGosu/herdr-auto-pilot/internal/classify"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/control"
@@ -55,9 +56,12 @@ type Options struct {
 	// orchestrator`). nil records nothing.
 	Stream ports.StreamLog
 	// Chat is this machine's chat messages (`hap chat`). nil is no chat.
-	Chat   ports.ChatLog
-	Notify ports.NotifyPort
-	LLM    ports.LLMPort
+	Chat ports.ChatLog
+	// ChatTransport connects this machine's chat to other machines sharing the
+	// database. nil keeps chat on this machine.
+	ChatTransport ports.PeerTransport
+	Notify        ports.NotifyPort
+	LLM           ports.LLMPort
 	// LLMFactory, when set, rebuilds the LLM port from the freshly loaded
 	// config on every reload so llm.command/timeout edits apply live. It
 	// takes precedence over the static LLM field.
@@ -636,6 +640,11 @@ type Daemon struct {
 	// buffered channel nobody reads would fill on the first nudge and stay
 	// full for the life of the process.
 	fleetPushNow chan struct{}
+	// fleetPullSoon asks the sync loop for a pull now, while a chat connection
+	// waits for another machine's answer. nil under the local engine.
+	fleetPullSoon chan struct{}
+	// chatMesh carries chat to other machines; nil without a chat log.
+	chatMesh *chatmesh.Mesh
 
 	// toggleAttempt records, per agent, the signature of the multi-select form
 	// this daemon last started answering — the evidence that lets a later
@@ -805,6 +814,7 @@ type Daemon struct {
 	// daemon appears in the fleet on its first beat rather than a minute later.
 	// Guarded by d.mu.
 	lastNodeUpsert time.Time
+	lastNodeChat   bool // chat.enabled as last written there
 }
 
 // idleMark is one agent's parked-since timestamp, pinned to the terminal it
@@ -933,13 +943,15 @@ func New(opt Options) (*Daemon, error) {
 		syncEvents = make(chan struct{}, 1)
 		opt.SyncEvents = syncEvents
 	}
-	var fleetPushNow chan struct{}
+	var fleetPushNow, fleetPullSoon chan struct{}
 	if opt.FleetSync != nil {
 		fleetPushNow = make(chan struct{}, 1)
+		fleetPullSoon = make(chan struct{}, 1)
 	}
 	d := &Daemon{
 		syncEvents:                syncEvents,
 		fleetPushNow:              fleetPushNow,
+		fleetPullSoon:             fleetPullSoon,
 		opt:                       opt,
 		taskSnapshots:             map[string]taskSnapshot{},
 		taskReclaimResults:        make(chan taskReclaimOutcome, 32),
@@ -1455,6 +1467,7 @@ func (d *Daemon) writeHealth(startedAt time.Time) {
 		ExePath:        d.exePath,
 		BinaryReplaced: d.binaryReplaced.Load(),
 		FleetSync:      d.fleetHealth(),
+		Chat:           d.chatHealth(),
 		Orchestrator:   d.orchestratorHealth(),
 		AgyWorkspace:   d.agyWorkspaceHealth(),
 	}
@@ -1478,11 +1491,14 @@ func (d *Daemon) writeHealth(startedAt time.Time) {
 // the fleet immediately, not after a full interval.
 func (d *Daemon) maybeUpsertNode(startedAt time.Time, now time.Time) {
 	d.mu.Lock()
-	if !d.lastNodeUpsert.IsZero() && now.Sub(d.lastNodeUpsert) < domain.NodeHeartbeat {
+	// Turning chat on or off is published at once: the others connect, or stop
+	// queueing messages, on the strength of it.
+	chat := d.cfg.Chat.Enabled
+	if !d.lastNodeUpsert.IsZero() && now.Sub(d.lastNodeUpsert) < domain.NodeHeartbeat && chat == d.lastNodeChat {
 		d.mu.Unlock()
 		return
 	}
-	d.lastNodeUpsert = now
+	d.lastNodeUpsert, d.lastNodeChat = now, chat
 	d.mu.Unlock()
 	d.upsertNode(startedAt)
 }
@@ -1497,11 +1513,13 @@ func (d *Daemon) upsertNode(startedAt time.Time) {
 			label = h
 		}
 	}
+	cfg, _, _ := d.snapshot()
 	err := d.opt.Store.UpsertNode(context.Background(), domain.NodeInfo{
-		Label:      label,
-		HapVersion: buildinfo.Version,
-		StartedAt:  startedAt,
-		LastSeen:   d.opt.Clock.Now(),
+		Label:       label,
+		HapVersion:  buildinfo.Version,
+		StartedAt:   startedAt,
+		LastSeen:    d.opt.Clock.Now(),
+		ChatEnabled: cfg.Chat.Enabled,
 	})
 	if err != nil {
 		slog.Debug("node heartbeat write failed", "error", err)
@@ -1671,6 +1689,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 			})
 		})
 	}
+
+	d.startChatMesh(ctx)
 
 	// Consume corrections that accumulated while the daemon was down (a
 	// failed front-end nudge is non-fatal by design), and keep a slow
@@ -1871,6 +1891,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 				d.processCorrections(ctx)
 				d.processLLMRetries(ctx)
 				d.expireStaleLLMWork(ctx)
+				d.pokeChatMesh()
 				return nil
 			})
 		case kind := <-d.nudges:
@@ -1889,6 +1910,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 					}
 					return nil
 				case control.KindChat:
+					d.pokeChatMesh()
 					d.processChat(ctx, nil)
 					return nil
 				case control.KindReload:

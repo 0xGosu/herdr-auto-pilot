@@ -98,6 +98,15 @@ func (s *Store) PruneOfflineNode(ctx context.Context, nodeID string, cutoff time
 		if err := count("roster_meta", &c.RosterMeta, res, err); err != nil {
 			return err
 		}
+		// Both ways: what waits for it, and what it left for others.
+		res, err = tx.ExecContext(ctx, `DELETE FROM chat_signals WHERE node_id = ? OR from_node = ?`, nodeID, nodeID)
+		if err := count("chat_signals", &c.Chat, res, err); err != nil {
+			return err
+		}
+		res, err = tx.ExecContext(ctx, `DELETE FROM chat_held WHERE node_id = ? OR from_node = ?`, nodeID, nodeID)
+		if err := count("chat_held", &c.Chat, res, err); err != nil {
+			return err
+		}
 		res, err = tx.ExecContext(ctx, `DELETE FROM nodes WHERE node_id = ?`, nodeID)
 		return count("nodes", &c.Node, res, err)
 	})

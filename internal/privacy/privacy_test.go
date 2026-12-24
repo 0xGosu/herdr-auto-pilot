@@ -1,6 +1,6 @@
 // Package privacy holds the no-telemetry verification (NFR-007, SC-6): the
 // plugin sends no telemetry and makes no outbound network call beyond the
-// local Herdr socket, the operator-configured local LLM CLI, and FOUR
+// local Herdr socket, the operator-configured local LLM CLI, and FIVE
 // allowlisted exceptions, all operator opt-in and all off by default:
 //
 //  1. internal/updatecheck/fetch.go — the opt-out release check, which asks
@@ -21,6 +21,11 @@
 //     WHOLE store on a libsql server the operator names (Turso Cloud, a hosted
 //     provider, or their own sqld), with a token the operator supplies, over
 //     Hrana (HTTP). Used only when [database] engine = "libsql".
+//  5. internal/chatmesh/webrtc/webrtc.go — `hap chat` between machines: chat
+//     messages, encrypted, straight to the operator's other machines; a request
+//     to the configured STUN server (by default Cloudflare's), which learns this
+//     machine's public address; and the configured TURN relay, if any. Used only
+//     when chat.enabled is on AND the store is a shared one (3 or 4).
 //
 // The files are allowlisted BY NAME below; net/http, the GitHub SDK or the
 // Turso SDK from anywhere else still fails.
@@ -58,6 +63,10 @@ var forbiddenImports = map[string]string{
 	// banning the SDK's own path (and the library loader's) is the only gate.
 	"turso.tech/database/tursogo":                     "Turso Cloud sync egress",
 	"github.com/tursodatabase/turso-go-platform-libs": "Turso native library (the SDK's network code)",
+	// Pion opens UDP and TCP sockets itself, so its use shows up in no import of
+	// net. Every package of it is covered by TestPionIsImportedByOneFile.
+	"github.com/pion/webrtc/v4": "WebRTC connections",
+	"github.com/pion/ice/v4":    "WebRTC connections",
 }
 
 // allowedNetURLFiles may import net/url for non-network purposes.
@@ -91,6 +100,12 @@ var allowedEgressFiles = map[string]map[string]string{
 	},
 	"github.com/tursodatabase/turso-go-platform-libs": {
 		"internal/store/turso/library.go": "the turso engine's native library loader",
+	},
+	"github.com/pion/webrtc/v4": {
+		"internal/chatmesh/webrtc/webrtc.go": "opt-in chat between the operator's own machines (chat messages only)",
+	},
+	"github.com/pion/ice/v4": {
+		"internal/chatmesh/webrtc/webrtc.go": "a setting of the WebRTC connection above",
 	},
 }
 
@@ -187,7 +202,8 @@ func TestNetUsageIsLocalOnly(t *testing.T) {
 //   - the github_gist task-list backend, used only when a task source's
 //     effective provider selects it, which no config does by default;
 //   - the turso and libsql store engines, used only when [database] engine
-//     selects one.
+//     selects one;
+//   - chat between machines, used only with chat.enabled on one of those engines.
 //
 // The name is unchanged so a reviewer grepping for it still lands here.
 func TestHTTPAllowlistStaysMinimal(t *testing.T) {
@@ -205,6 +221,12 @@ func TestHTTPAllowlistStaysMinimal(t *testing.T) {
 		},
 		"github.com/tursodatabase/turso-go-platform-libs": {
 			"internal/store/turso/library.go": true,
+		},
+		"github.com/pion/webrtc/v4": {
+			"internal/chatmesh/webrtc/webrtc.go": true,
+		},
+		"github.com/pion/ice/v4": {
+			"internal/chatmesh/webrtc/webrtc.go": true,
 		},
 	}
 
@@ -302,5 +324,36 @@ func repoRoot(t *testing.T) string {
 			t.Fatal("go.mod not found")
 		}
 		dir = parent
+	}
+}
+
+// TestPionIsImportedByOneFile keeps the whole WebRTC stack in one file: any of
+// its packages can open a socket, not just the two named in forbiddenImports.
+func TestPionIsImportedByOneFile(t *testing.T) {
+	root := repoRoot(t)
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "submodule") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, imp := range f.Imports {
+			if strings.Contains(imp.Path.Value, "github.com/pion/") && filepath.ToSlash(rel) != "internal/chatmesh/webrtc/webrtc.go" {
+				t.Errorf("%s imports %s", rel, imp.Path.Value)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

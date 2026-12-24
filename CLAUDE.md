@@ -89,8 +89,9 @@ Traps:
 - Safety controls (kill switch, never-auto, rate guard, retry ceiling) re-gate LLM and learned answers
   alike. New destructive shapes → `internal/domain/testdata/irreversible_corpus.txt`.
 - Nothing that shells out repeatedly runs on the select loop (pattern: `consultLLM` / `llmResults`).
-- Egress: only `internal/updatecheck`, the `github_gist` backend, the `turso` engine and the `libsql` engine
-  (HTTP only in `internal/store/libsql/hrana.go`), all opt-in. `internal/privacy` enforces by import path.
+- Egress: only `internal/updatecheck`, the `github_gist` backend, the `turso` engine, the `libsql` engine
+  (HTTP only in `internal/store/libsql/hrana.go`) and chat between machines (Pion only in
+  `internal/chatmesh/webrtc/webrtc.go`), all opt-in. `internal/privacy` enforces by import path.
   The gist adapter must keep `github.WithURLs` / `github.WithTimeout`.
 
 ### Config surface
@@ -247,6 +248,26 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   out per message is what the loop must not do. `chat channel read` keeps what it showed from waking its reader
   (`MarkRead`); `stream` does not, because a line printed into a background process proves nobody read it.
   An agent with an auto-send claim or an unconfirmed hand-out is held: `working` is what confirms a hand-out.
+- Between machines (`internal/chatmesh`, own goroutine, off the select loop): the outbox row (`deliveries` in
+  chat.db) goes only when the PEER confirms it stored the message; everything else — `chat_held`, a new
+  connection — is another copy, deduped by id. The lower node id offers; an answer counts only for the session it
+  names (never compare two machines' clocks). `chat_signals`' payload is ONE column because the replica merges
+  per column. Bodies enter the shared store only as `chat_held` rows, and not at all with `offline_hold_days = 0`.
+  Everything that arrives, on either path, goes through `domain.ChatFromPeer`; the sender's node is the
+  connection's or the row's `from_node`, never the message's claim. That is as far as identity goes: the shared
+  database is the trust boundary (a writer of it can pose as any node), and `HeldChat` takes rows only from a
+  node with chat on. In `chat_signals` / `chat_held` `node_id` is the RECIPIENT, who deletes what it took — the
+  other cross-node delete beside `PruneOfflineNode`; guarded by `chatPeerStatements`, not by naming `node_id`.
+- What the mesh costs the shared database is bounded on purpose: a connection resets `failures` only once it
+  CONFIRMED something (`lose`), and looks for an answer get rarer (`nextPull`). One peer's error never ends the
+  pass (`work` joins them).
+- `config.ChatEgressNotice` lists everything chat sends off the machine; a new thing it sends goes there too.
+- `chatSettings` asks the PROCESS (`Options.FleetSync`) whether the database is shared, not the config: a new
+  engine applies on restart. `chat.turn_*` is refused by `setChatTurn` without one (`config.ChatRemoteError`),
+  but never by `Load` — a stored relay must not stop a switch back to sqlite.
+  Live proof, against a DISPOSABLE server only: `TestRealChatBetweenTwoMachines` (`HAP_LIBSQL_SCRATCH_URL`) and
+  `TestLiveServers` (`HAP_TEST_TURN_URL`/`_USERNAME`/`_PASSWORD`). Both ends share a host there: to prove NAT and
+  the relay, run the two daemons in containers on separate networks, with UDP dropped for the relay.
 
 ### agy
 herdr 0.9.5 reports agy's shell approval, question form and trust prompt `blocked`, its file prompts and

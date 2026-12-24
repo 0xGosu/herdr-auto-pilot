@@ -346,6 +346,13 @@ func (d *Daemon) runFleetSync(ctx context.Context) {
 			if !push("push") {
 				return
 			}
+		case <-d.fleetPullSoon:
+			if paused("pull") {
+				continue
+			}
+			if !d.fleetRun(ctx, "pull", func() { d.fleetPull(sync) }) {
+				return
+			}
 		case <-pull.C:
 			if paused("pull") {
 				// The local half of a pull tick still runs: counters for the

@@ -98,7 +98,7 @@ type Log struct {
 
 // InStateDir returns a handle on the log in stateDir, opened on first use.
 func InStateDir(stateDir string) *Log {
-	return &Log{file: localdb.New(filepath.Join(stateDir, FileName), schema), maxPerChannel: MaxPerChannel}
+	return &Log{file: localdb.New(filepath.Join(stateDir, FileName), schema+outboxSchema), maxPerChannel: MaxPerChannel}
 }
 
 // Path is the log's file path.
@@ -236,7 +236,7 @@ func (l *Log) Counts(ctx context.Context) (map[string]int, error) {
 }
 
 // Prune deletes every message this machine stored before cutoff, with any wake
-// still waiting on one, and reports how many messages went.
+// or delivery still waiting on one, and reports how many messages went.
 func (l *Log) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 	db, err := l.file.DB()
 	if err != nil {
@@ -250,11 +250,16 @@ func (l *Log) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err = db.ExecContext(ctx, `DELETE FROM seen WHERE seq NOT IN (SELECT seq FROM messages)`); err != nil {
-		return n, err
+	for _, q := range []string{
+		`DELETE FROM seen WHERE seq NOT IN (SELECT seq FROM messages)`,
+		`DELETE FROM wakes WHERE seq NOT IN (SELECT seq FROM messages)`,
+		`DELETE FROM deliveries WHERE seq NOT IN (SELECT seq FROM messages)`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			return n, err
+		}
 	}
-	_, err = db.ExecContext(ctx, `DELETE FROM wakes WHERE seq NOT IN (SELECT seq FROM messages)`)
-	return n, err
+	return n, nil
 }
 
 // Close releases the database, if it was ever opened, and refuses every later
