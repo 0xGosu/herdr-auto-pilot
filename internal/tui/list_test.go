@@ -224,6 +224,46 @@ func TestEscalationsShowWhichMachineAnAgentIsOn(t *testing.T) {
 	}
 }
 
+// The Audit tab spans the fleet too. Its fixed columns are wider, so its agent
+// column gives way first on a narrow pane; no row may overrun one.
+func TestAuditShowsWhichMachineAnAgentIsOn(t *testing.T) {
+	for _, width := range []int{100, 118, 124, 160} {
+		m := Model{width: width, height: 30}
+		msg := refreshMsg{cfg: config.Default()}
+		msg.status.NodeID = "here"
+		msg.status.Nodes = []domain.NodeInfo{{ID: "here", Label: "desk"}, {ID: "there", Label: "laptop-01"}}
+		msg.status.FleetNames = map[domain.NodeAgent]string{{NodeID: "there", AgentID: "w1:p1"}: "patient-lemur"}
+		msg.audit = []domain.AuditRecord{{ID: 7, NodeID: "there", AgentID: "w1:p1", AgentType: "claude",
+			SituationType: domain.SituationApproval, Status: "auto", CreatedAt: time.Now(),
+			Action: strings.Repeat("long action ", 30)}}
+		upd, _ := m.Update(msg)
+		m = upd.(Model)
+		m.tab = tabAudit
+		var header, row string
+		for line := range strings.Lines(m.View()) {
+			line = strings.TrimRight(line, "\n")
+			if strings.Contains(line, "SITUATION") {
+				header = line
+			}
+			if strings.Contains(line, "patient-lemur") {
+				row = line
+			}
+		}
+		if whole := strings.Contains(row, "patient-lemur@laptop-01"); whole != (width >= 124) {
+			t.Errorf("%d cells: the machine shown whole = %v: %q", width, whole, row)
+		}
+		// By cells: a cut name ends in an ellipsis, which is three bytes.
+		at := func(line, text string) int { before, _, _ := strings.Cut(line, text); return lipgloss.Width(before) }
+		if h, r := at(header, "ACTION"), at(row, "long action"); h != r {
+			t.Errorf("%d cells: ACTION starts at %d but its text at %d", width, h, r)
+		}
+		// Below 114 the fixed columns and the least ACTION column alone overrun.
+		if w := lipgloss.Width(row); w > max(width, 114) {
+			t.Errorf("the row is %d cells wide in %d: %q", w, width, row)
+		}
+	}
+}
+
 func TestAuditRowsRenderAgentName(t *testing.T) {
 	m := Model{width: 140, height: 30}
 	msg := refreshMsg{cfg: config.Default()}

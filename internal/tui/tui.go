@@ -8342,10 +8342,19 @@ func (m Model) renderDetail(b *strings.Builder) {
 // The detail pane (Short name) prints it in full for exactly that reason.
 const agentNameColWidth = 15
 
-// escAgentExtraWidth is how much wider the Escalations tab's agent column is
-// than the other tables': an operator answers rows from the whole fleet there
-// and has to see which machine a name@machine is on.
-const escAgentExtraWidth = 10
+// fleetAgentExtraWidth is how much wider the agent column is on the tabs whose
+// rows come from the whole fleet (Escalations, Audit): an operator has to see
+// which machine a name@machine is on.
+const fleetAgentExtraWidth = 10
+
+// fleetAgentWidth sizes that column, given the width of every fixed column with
+// an agent column of agentNameColWidth, and returns that width adjusted. The
+// extra comes out of the row's last column, down to the least that budget gives
+// it: past that the row would overrun a narrow pane.
+func (m Model) fleetAgentWidth(fixed int) (agent, prefix int) {
+	extra := min(fleetAgentExtraWidth, max(0, m.contentWidth()-fixed-budgetMinimum))
+	return agentNameColWidth + extra, fixed + extra
+}
 
 const agentsRowFmt = "%-15s %-12s %-12s %-10s %7s %5s %5s %5s %5s  %s"
 
@@ -8549,10 +8558,7 @@ func (m Model) renderEscalations(b *strings.Builder) {
 		// clipped by the row clamp.
 		escPrefix = 81
 	)
-	// The extra width comes out of the details column, down to the least that
-	// budget gives it: past that the row would overrun a narrow pane.
-	extra := min(escAgentExtraWidth, max(0, m.contentWidth()-escPrefix-budgetMinimum))
-	agentWidth, prefix := agentNameColWidth+extra, escPrefix+extra
+	agentWidth, prefix := m.fleetAgentWidth(escPrefix)
 	header := fmt.Sprintf(escRowFmt,
 		"", "ID", "WHEN", "SITUATION", "TYPE", agentWidth, "AGENT", "LLM", "RULE", "CONF", "RATIONALE / SUGGESTION")
 	fmt.Fprintln(b, m.styles().section.Render(header))
@@ -8659,7 +8665,7 @@ func (m Model) renderAudit(b *strings.Builder) {
 	// adding a longer status label cannot silently shift the ACTION column.
 	// BY names who settled the row (frontend.AuditActorLabel): the operator or
 	// the orchestrator agent, "-" for the daemon's own rows.
-	auditRowFmt := fmt.Sprintf("%%-6s %%-14s %%-10s %%-8s %%-15s %%4s %%-6s %%5s %%-%ds %%-%ds  %%s",
+	auditRowFmt := fmt.Sprintf("%%-6s %%-14s %%-10s %%-8s %%-*s %%4s %%-6s %%5s %%-%ds %%-%ds  %%s",
 		frontend.AuditStatusWidth, frontend.AuditActorWidth)
 	// Every column before ACTION: 6+14+10+8+15+4+6+5 = 68 cells of fixed
 	// fields plus eleven gap cells (nine single separators and the double
@@ -8672,9 +8678,10 @@ func (m Model) renderAudit(b *strings.Builder) {
 	// its column rendered two cells past contentWidth and WRAPPED, drawing more
 	// terminal lines than window()/listPageSize() budgeted.
 	const auditFixedPrefix = 79
-	actWidth, _ := m.budget(auditFixedPrefix+frontend.AuditStatusWidth+frontend.AuditActorWidth, false)
+	agentWidth, prefix := m.fleetAgentWidth(auditFixedPrefix + frontend.AuditStatusWidth + frontend.AuditActorWidth)
+	actWidth, _ := m.budget(prefix, false)
 	header := fmt.Sprintf(auditRowFmt,
-		"ID", "WHEN", "SITUATION", "TYPE", "AGENT", "LLM", "RULE", "CONF", "STATUS", "BY", "ACTION")
+		"ID", "WHEN", "SITUATION", "TYPE", agentWidth, "AGENT", "LLM", "RULE", "CONF", "STATUS", "BY", "ACTION")
 	fmt.Fprintln(b, m.styles().section.Render(header))
 	start, end := m.window(len(rows))
 	for i := start; i < end; i++ {
@@ -8685,7 +8692,7 @@ func (m Model) renderAudit(b *strings.Builder) {
 		agent := m.data.status.RecordAgent(r)
 		line := fmt.Sprintf(auditRowFmt,
 			shortAuditID(r.ID), humanizeWhen(r.CreatedAt, m.renderNow()),
-			r.SituationType, oneLine(orDash(m.agentTypeFor(r)), 8), oneLine(orDash(agent), agentNameColWidth),
+			r.SituationType, oneLine(orDash(m.agentTypeFor(r)), 8), agentWidth, oneLine(orDash(agent), agentWidth),
 			llmConfShort(r.LLMConfidence), m.ruleMarker(r.Signature), frontend.ConfidenceLabel(r.Confidence),
 			frontend.AuditStatusLabel(r), frontend.AuditActorLabel(r),
 			oneLine(r.Action, actWidth))

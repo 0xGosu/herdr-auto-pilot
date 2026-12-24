@@ -1,0 +1,1 @@
+- Changed the Audit tab of `hap tui`: its AGENT column is as wide as the Escalations tab's, so it shows which machine an agent is on (in full from 124 columns)
