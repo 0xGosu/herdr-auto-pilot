@@ -106,11 +106,6 @@ func (h *chatHarness) nudge() {
 	h.t.Helper()
 	waitFor(h.t, 3*time.Second, func() bool { return len(h.daemon.nudges) == 0 })
 	h.daemon.nudges <- control.KindChat // straight onto the loop: the socket keeps no order
-	h.barriers()
-}
-
-func (h *chatHarness) barriers() {
-	h.t.Helper()
 	for range 3 {
 		id, err := h.raw.EnqueueAgentAction(context.Background(), domain.AgentAction{Kind: "barrier", Target: "p1", CreatedAt: time.Now()})
 		if err != nil {
@@ -177,25 +172,31 @@ func TestAChatNudgeReachesTheDaemon(t *testing.T) {
 // running a command: only a message that brings a new wake is worth that.
 func TestANudgeWithNothingNewAsksHerdrNothing(t *testing.T) {
 	h := newChatHarness(t, chatCfg)
+	h.stop() // the passes are run here, so that every listing is theirs
 	h.status("working", "idle")
-	h.say("crow", "@otter when you are free")
-	listed := func() int { h.herdr.mu.Lock(); defer h.herdr.mu.Unlock(); return h.herdr.listAgentsCalls }
-	h.nudge() // the wake is held, and known
-	before := listed()
-	h.barriers()
-	barriers := listed() - before
-	if _, err := h.log.Append(t.Context(), domain.ChatMessage{ID: "chatter", Channel: "general", Agent: "crow",
-		Machine: "laptop", NodeID: h.raw.NodeID(), SentAt: time.Now(), Body: "just talking"}); err != nil {
-		t.Fatal(err)
+	pass := func(body string) int {
+		if _, err := h.log.Append(t.Context(), domain.ChatMessage{ID: chatlog.NewID(), Channel: "general", Agent: "crow",
+			Machine: "laptop", NodeID: h.raw.NodeID(), SentAt: time.Now(), Body: body}); err != nil {
+			t.Fatal(err)
+		}
+		count := func() int { h.herdr.mu.Lock(); defer h.herdr.mu.Unlock(); return h.herdr.listAgentsCalls }
+		before := count()
+		h.daemon.processChat(t.Context(), nil)
+		return count() - before
 	}
-	before = listed()
-	h.nudge()
-	if n := listed() - before - barriers; n != 0 {
-		t.Errorf("a message that mentions nobody listed the agents %d time(s)", n)
+	if n := pass("@otter when you are free"); n == 0 {
+		t.Error("control: a mention did not list the agents")
+	}
+	if n := pass("just talking"); n != 0 {
+		t.Errorf("with a wake held back, a message that mentions nobody listed the agents %d time(s)", n)
 	}
 	h.status("idle", "idle")
-	h.look()
-	h.wantWakes("the held mention, at the next full look", 1)
+	agents, err := h.herdr.ListAgents(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.daemon.processChat(t.Context(), agents) // the sweep
+	h.wantWakes("the held mention, at the next sweep", 1)
 }
 
 // A wake makes the agent work, and work is what confirms a hand-out.
