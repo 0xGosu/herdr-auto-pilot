@@ -520,6 +520,27 @@ func buildCommands() {
 			},
 		},
 		{
+			Name:    "whoami",
+			Group:   groupOperate,
+			Summary: "say which agent runs this command, or that you are the human operator",
+			Usage:   []string{"hap whoami"},
+			Details: "For an AGENT to learn its own hap name: the one `hap agents` lists, the operator\n" +
+				"uses and other agents mention in chat, and the full name@machine that tells it from\n" +
+				"an agent on another machine. In a shell with no agent in it, it answers\n" +
+				"that you are the human operator. Either way it names the machine: database.node_label,\n" +
+				"or the hostname when that is not set.\n\n" +
+				"The answer comes from the herdr pane this command runs in, so what you type in an\n" +
+				"agent's own pane is answered as that agent. When a coding agent runs it and hap does not\n" +
+				"know that agent (it has only just started, or it runs outside herdr), or hap cannot tell\n" +
+				"which agent a pane holds, it fails and says so rather than call it the operator.",
+			Examples: []string{"hap whoami"},
+			Next: []Hint{
+				{Cmd: "hap agents", Why: "every agent, by the same names"},
+				{Cmd: "hap rename <agent> <new-name>", Why: "give an agent another name"},
+			},
+			Handler: whoami,
+		},
+		{
 			Name:    "wait",
 			Group:   groupOperate,
 			Summary: "declare that an agent is deliberately busy until a deadline",

@@ -191,6 +191,7 @@ resolves to escalate + audit rather than a crash.
 ```bash
 hap agents                        # tab-separated: name, pane id, type, status,
                                   # automation, cwd, permission mode
+hap whoami                        # run BY THE AGENT: its own name, and name@machine
 hap rename brave-otter backend-dev
 hap disable backend-dev           # stop hap acting on it at all, prompts included
 hap enable backend-dev

@@ -948,6 +948,7 @@ like `w6:p1` are not operator-friendly.
 
 ```sh
 hap agents                      # name, pane id, type, status, automation, cwd, mode
+hap whoami                      # in an agent's pane: its name and name@machine; else: you are the operator
 hap rename brave-otter backend-dev
 hap disable backend-dev         # stop automation for only this agent
 hap enable backend-dev

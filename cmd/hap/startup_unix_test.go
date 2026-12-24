@@ -236,3 +236,34 @@ func TestRestartGivesUpOnAStartThatFailsInCircles(t *testing.T) {
 	cancel()
 	<-stopped
 }
+
+// TestRestartOutwaitsASilentStep: a step may have nothing to report for longer
+// than the confirmation wait, and only a failure makes that a bad sign.
+func TestRestartOutwaitsASilentStep(t *testing.T) {
+	const wait = time.Second
+	for _, tc := range []struct {
+		name string
+		sync *daemonhealth.FleetSyncHealth
+		want bool
+	}{
+		{"nothing wrong", nil, true},
+		{"failing", &daemonhealth.FleetSyncHealth{Engine: "libsql", LastError: "HTTP 401"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := startingPaths(t)
+			holdDaemonLock(t, paths, "5150\nv1\n/bin/hap\n")
+			since := time.Now().Add(-time.Second)
+			if err := daemonhealth.Write(paths.StateDir, daemonhealth.Health{PID: 5150, HeartbeatAt: time.Now(),
+				Startup: &daemonhealth.StartupProgress{Step: daemonhealth.StartupConnecting}, FleetSync: tc.sync}); err != nil {
+				t.Fatal(err)
+			}
+			up := time.AfterFunc(2*wait, func() {
+				_ = daemonhealth.Write(paths.StateDir, daemonhealth.Health{PID: 5150, HeartbeatAt: time.Now()})
+			})
+			defer up.Stop()
+			if _, ok := awaitDaemonHealth(t.Context(), paths, 0, since, wait, noProgress); ok != tc.want {
+				t.Errorf("confirmed = %v, want %v", ok, tc.want)
+			}
+		})
+	}
+}

@@ -927,11 +927,15 @@ func restartDaemon(ctx context.Context, paths config.Paths, out io.Writer) error
 		})
 }
 
-// restartConfirmWait bounds how long --restart waits for the daemon it started
-// with nothing new to show for it. A first start on a shared database copies all
-// of it, which takes as long as it takes: each report of progress starts the
-// wait afresh, so only a start that has stopped moving is given up on.
+// restartConfirmWait bounds how long --restart waits for a sign of the daemon it
+// started, and how long after a failed attempt to open its store.
 const restartConfirmWait = 20 * time.Second
+
+// startupStallFactor times the wait is what a start that has not failed gets
+// between two signs of progress. A first start on a shared database copies all
+// of it, and one request of that may take longer than restartConfirmWait
+// (libsql.DefaultTimeout is 30s; turso's first download reports nothing at all).
+const startupStallFactor = 3
 
 // restartWith is restartDaemon's body with its three side effects injected, so
 // a test can assert what it reports without forking a real daemon — or, for
@@ -967,8 +971,7 @@ func restartWith(ctx context.Context, paths config.Paths, out io.Writer, stop fu
 		return cli.ErrUnhealthy
 	}
 	if status := startingStatus(paths); !ok && status != "" {
-		fmt.Fprintf(out, "started a replacement, and it is still starting (%s), but it has got no further for %s.\n",
-			status, restartConfirmWait)
+		fmt.Fprintf(out, "started a replacement, and it is still starting (%s), but it is not getting any further.\n", status)
 		fmt.Fprintln(out, "It keeps trying in the background and watches no agent until it is done; `hap status`")
 		fmt.Fprintln(out, "shows how far it is. If the error does not go away, check the [database] settings.")
 		return cli.ErrUnhealthy
@@ -1012,19 +1015,24 @@ func restartWith(ctx context.Context, paths config.Paths, out io.Writer, stop fu
 //     behind on disk.
 //
 // A beat that still carries startup progress is the successor's but proves
-// nothing about its store yet. Each new one is passed to progress and starts the
-// timeout afresh — but once an attempt has failed only getting further than any
-// before does, or a start that fails and retries forever would be waited for
-// forever.
+// nothing about its store yet. Each new one is passed to progress and starts a
+// longer wait (startupStallFactor) — but once an attempt has failed only getting
+// further than any before does, or a start that fails and retries forever would
+// be waited for forever.
 func awaitDaemonHealth(ctx context.Context, paths config.Paths, stoppedPID int, since time.Time, timeout time.Duration,
 	progress func(daemonhealth.StartupProgress)) (int, bool) {
 	deadline := time.Now().Add(timeout)
 	var last, furthest daemonhealth.StartupProgress
+	failed := false
 	for {
 		if h, ok := daemonhealth.Read(paths.StateDir); ok && h.PID > 0 && h.PID != stoppedPID &&
 			h.HeartbeatAt.After(since) && holdsTheLock(paths, h.PID) {
 			if h.Startup == nil {
 				return h.PID, true
+			}
+			if h.FleetSync != nil && !failed {
+				failed = true
+				deadline = time.Now().Add(timeout)
 			}
 			if *h.Startup != last {
 				last = *h.Startup
@@ -1032,8 +1040,9 @@ func awaitDaemonHealth(ctx context.Context, paths config.Paths, stoppedPID int, 
 				if further {
 					furthest = last
 				}
-				if further || h.FleetSync == nil {
-					deadline = time.Now().Add(timeout)
+				switch {
+				case !failed, further && last.Step != daemonhealth.StartupConnecting:
+					deadline = time.Now().Add(startupStallFactor * timeout)
 				}
 				progress(last)
 			}
