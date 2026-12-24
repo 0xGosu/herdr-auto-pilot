@@ -123,7 +123,7 @@ func staleReason(kind domain.AgentActionKind) string {
 func agentActionStaleBound(kind domain.AgentActionKind) time.Duration {
 	switch kind {
 	case domain.AgentActionDeliverReply, domain.AgentActionSendTask, domain.AgentActionFocus,
-		domain.AgentActionAcceptGeneratedTask:
+		domain.AgentActionAcceptGeneratedTask, domain.AgentActionChatWake:
 		return actionStaleAfter
 	case domain.AgentActionRename, domain.AgentActionSetEnabled, domain.AgentActionSetSnoozed,
 		domain.AgentActionDeclareWait:
@@ -274,6 +274,8 @@ func (d *Daemon) executeAgentAction(ctx context.Context, a domain.AgentAction) (
 		return d.acceptGeneratedTaskAction(ctx, a)
 	case domain.AgentActionSendTask:
 		return d.sendTaskAction(ctx, a)
+	case domain.AgentActionChatWake:
+		return d.chatWakeAction(ctx, a)
 	default:
 		return "", fmt.Errorf("%w: %q, so it cannot be run by this build. Upgrade with `hap daemon --ensure`",
 			errActionUnsupported, a.Kind)

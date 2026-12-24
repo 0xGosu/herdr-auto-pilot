@@ -188,6 +188,17 @@ func ChatLabel(raw string) string {
 	return s
 }
 
+// ChatMachine is a machine's name in a sender: its configured label, else its
+// hostname, else its node id.
+func ChatMachine(label, hostname, nodeID string) string {
+	for _, s := range []string{label, hostname} {
+		if s = ChatLabel(s); s != "" {
+			return s
+		}
+	}
+	return NodeLabelOrID(NodeInfo{ID: nodeID})
+}
+
 // chatPrefix is everything before the body: sequence number, time, channel and
 // sender.
 func (m ChatMessage) chatPrefix() string {

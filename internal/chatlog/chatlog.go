@@ -56,6 +56,38 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq);
 CREATE INDEX IF NOT EXISTS messages_stored ON messages(stored_at);
+CREATE TABLE IF NOT EXISTS members (
+	channel     TEXT    NOT NULL,
+	agent_id    TEXT    NOT NULL,
+	terminal_id TEXT    NOT NULL,
+	left_it     INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (channel, agent_id)
+);
+CREATE TABLE IF NOT EXISTS wakes (
+	seq         INTEGER NOT NULL,
+	agent_id    TEXT    NOT NULL,
+	terminal_id TEXT    NOT NULL,
+	channel     TEXT    NOT NULL,
+	sender      TEXT    NOT NULL,
+	due_at      INTEGER NOT NULL,
+	PRIMARY KEY (seq, agent_id)
+);
+-- seen: messages an agent read before the daemon searched them for mentions.
+CREATE TABLE IF NOT EXISTS seen (
+	seq      INTEGER NOT NULL,
+	agent_id TEXT    NOT NULL,
+	PRIMARY KEY (seq, agent_id)
+);
+-- marks: 'scan' is the last seq searched for mentions; 'agent:<id>' and
+-- 'channel:<name>' are when each was last woken (unix ms).
+CREATE TABLE IF NOT EXISTS marks (
+	key   TEXT    PRIMARY KEY,
+	value INTEGER NOT NULL
+);
+-- A log written before mentions existed: what it already holds wakes nobody.
+INSERT INTO marks (key, value)
+	SELECT 'scan', COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0)
+	WHERE NOT EXISTS (SELECT 1 FROM marks WHERE key = 'scan');
 `
 
 // Log is a lazily opened handle on the chat log (see localdb.File).
@@ -203,8 +235,8 @@ func (l *Log) Counts(ctx context.Context) (map[string]int, error) {
 	return out, rows.Err()
 }
 
-// Prune deletes every message this machine stored before cutoff and reports how
-// many.
+// Prune deletes every message this machine stored before cutoff, with any wake
+// still waiting on one, and reports how many messages went.
 func (l *Log) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 	db, err := l.file.DB()
 	if err != nil {
@@ -214,7 +246,15 @@ func (l *Log) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err = db.ExecContext(ctx, `DELETE FROM seen WHERE seq NOT IN (SELECT seq FROM messages)`); err != nil {
+		return n, err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM wakes WHERE seq NOT IN (SELECT seq FROM messages)`)
+	return n, err
 }
 
 // Close releases the database, if it was ever opened, and refuses every later

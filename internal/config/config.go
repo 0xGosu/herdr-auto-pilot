@@ -1842,6 +1842,10 @@ type Chat struct {
 	// agent's text entering another agent's context, which an operator should
 	// choose. Read by every `hap chat` command, so it needs no restart.
 	Enabled bool `toml:"enabled"`
+	// WakeOnMention lets the daemon type a fixed "you were mentioned" line into
+	// an idle agent's pane when a message names it. Means nothing while chat is
+	// off. Off still delivers the message; the agent just finds it on its own.
+	WakeOnMention bool `toml:"wake_on_mention"`
 }
 
 // PaletteOverrides are optional per-role color overrides for the TUI
@@ -1941,6 +1945,7 @@ func Default() Config {
 		Logging: Logging{Level: "info", MaxSizeMB: 16},
 		TUI:     TUI{TerminalBell: true, HerdrNotification: true, MaxInstances: 1},
 		CLI:     CLI{AIAgentFriendlyOutput: true},
+		Chat:    Chat{WakeOnMention: true},
 		// Task lists live in hap's own database unless the operator says
 		// otherwise: no file lock behind every read-modify-write, one list per
 		// agent derived rather than hand-pathed, and — under the turso engine —

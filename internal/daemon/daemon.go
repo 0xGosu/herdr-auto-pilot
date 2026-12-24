@@ -377,6 +377,9 @@ type Daemon struct {
 	lastAutoSend map[string]time.Time
 	lastAutoNoop map[string]time.Time
 
+	// chatWakesSeen is what waited at the last look at the chat. Loop-owned.
+	chatWakesSeen map[chatWakeKey]bool
+
 	// episodeNoticeRaised latches each domain.LatchedPerParkedEpisode reason to
 	// ONE escalation per parked episode, per agent.
 	// duplicatePendingEscalation keys on the pane
@@ -1842,6 +1845,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 				// rest may be touched this tick. After autoSendIdleTasks
 				// so d.idleSince is refreshed — the settle window reads it.
 				d.startSessionSyncRetryPass(agents, rest)
+				// The whole listing, not rest: a message is searched for
+				// mentions once, so an agent left out here would never hear
+				// of its own. chatAfterSend holds back one just answered.
+				d.processChat(ctx, agents)
 				return nil
 			})
 		case tr := <-d.transitions:
@@ -1880,6 +1887,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 						default: // one pending push already covers this row
 						}
 					}
+					return nil
+				case control.KindChat:
+					d.processChat(ctx, nil)
 					return nil
 				case control.KindReload:
 					d.reload()

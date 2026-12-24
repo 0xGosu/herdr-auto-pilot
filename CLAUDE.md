@@ -238,6 +238,15 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   continuation lines, and `Line` escapes backslashes, so a body cannot forge a message. A rune that shows
   nothing on a terminal is dropped (`unprintable`): a model would still read it.
 - Machine-local SQLite files open through `internal/localdb`.
+- Mention wake (`daemon/chat.go`): the pane gets `domain.ChatWakeLine` only, never the body, and the sender in it
+  is reduced to name characters (another machine wrote it). Each message is searched ONCE (`RecordScan` moves
+  the cursor with the wakes in one transaction), so `processChat` takes the WHOLE listing, never the sweep's
+  `rest`; `ClaimWakes` runs before the send. Gates are asked in `chatWakeHeld` / `chatComposerRefusal`, both
+  before queueing and in the executor. This path skips the classifier pipeline, so it asks the classifier itself.
+  A nudge (one per message posted) looks at wakes only when it found a NEW one; the sweep looks at all — shelling
+  out per message is what the loop must not do. `chat channel read` keeps what it showed from waking its reader
+  (`MarkRead`); `stream` does not, because a line printed into a background process proves nobody read it.
+  An agent with an auto-send claim or an unconfirmed hand-out is held: `working` is what confirms a hand-out.
 
 ### agy
 herdr 0.9.5 reports agy's shell approval, question form and trust prompt `blocked`, its file prompts and

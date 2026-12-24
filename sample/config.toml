@@ -807,6 +807,11 @@ claude_typed_input = false        # TYPE what a claude agent would otherwise get
 # context. Messages stay in this machine's state dir (chat.db) for 7 days.
 [chat]
 enabled = false
+wake_on_mention = true            # "@agent-name" or "@channel" in a message types
+                                  # one fixed line into an idle agent's pane telling
+                                  # it to read the channel. Never the message, and
+                                  # never while hap is paused, the agent is disabled,
+                                  # snoozed or waiting, or you are typing there.
 
 # ── database ────────────────────────────────────────────────────────
 # Where hap keeps its state. "sqlite" (the default) is one local file in the

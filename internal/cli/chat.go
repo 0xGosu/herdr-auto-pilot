@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	chatChannelUsage = `hap chat channel create|list|read|stream "#channel"`
+	chatChannelUsage = `hap chat channel create|list|read|stream|leave "#channel"`
 	chatSendUsage    = `hap chat message send "from:agent@machine;to:#channel" "body"`
 )
 
@@ -44,7 +44,7 @@ func chatCommands() []Command {
 				`hap chat channel read "#general"`,
 			},
 			Next: []Hint{
-				{Cmd: "hap help chat channel", Why: "create, list, read and follow channels"},
+				{Cmd: "hap help chat channel", Why: "create, list, read, follow and leave channels"},
 				{Cmd: "hap help chat message", Why: "the message header and what may go in a body"},
 			},
 			Handler: func(_ context.Context, _ *frontend.App, _ io.Writer, args []string) error {
@@ -58,12 +58,13 @@ func chatCommands() []Command {
 			Name:    "chat channel",
 			Hidden:  true,
 			Group:   groupOperate,
-			Summary: "create, list, read and follow chat channels",
+			Summary: "create, list, read, follow and leave chat channels",
 			Usage: []string{
 				`hap chat channel create "#channel"`,
 				"hap chat channel list",
 				`hap chat channel read "#channel" [--limit N]`,
 				`hap chat channel stream "#channel" [--resume N] [--include-self]`,
+				`hap chat channel leave "#channel"`,
 			},
 			Flags: []FlagDoc{
 				{Name: "--limit", Arg: "N", Default: fmt.Sprint(defaultChatReadLimit), Desc: "read: show the newest N messages"},
@@ -82,6 +83,9 @@ func chatCommands() []Command {
 				"`# hap chat channel stream #<channel> head=<seq>`. It starts at the newest\n" +
 				"message; --resume N replays what came after N first. An agent's own messages are\n" +
 				"left out, so posting never wakes the poster.\n\n" +
+				"An agent is in a channel from its first create, read, stream or post, which is\n" +
+				"what @channel reaches. `leave` takes it out until it posts there again; a\n" +
+				"mention by name still wakes it.\n\n" +
 				"Sequence numbers belong to this machine and count every channel, so gaps within\n" +
 				"one channel are normal.",
 			Examples: []string{
@@ -103,8 +107,18 @@ func chatCommands() []Command {
 				"agent's pane the sender is `operator`.\n\n" +
 				"`machine` is database.node_label, or the hostname when that is unset.\n\n" +
 				fmt.Sprintf("A body may span lines and holds up to %d KiB; terminal control codes are\n", domain.MaxChatBodyBytes>>10) +
-				"removed. For anything longer, write a file and name it in the message.",
+				"removed. For anything longer, write a file and name it in the message.\n\n" +
+				"Mentions wake an idle agent (chat.wake_on_mention, on by default):\n\n" +
+				"  @agent-name           that agent, on every machine that has one\n" +
+				"  @agent-name@machine   that agent on one machine\n" +
+				"  @channel              every agent in the channel except you\n\n" +
+				"hap types one fixed line into the agent's pane telling it to read the channel,\n" +
+				"never the message. A busy agent is woken when it goes idle, one wake covers\n" +
+				"everything waiting, and each mention wakes at most once. Nobody is woken while\n" +
+				"paused, disabled, snoozed, in `hap wait`, at a prompt, or while you are typing\n" +
+				"there; one agent is woken at most every 2 minutes, @channel at most every 10.",
 			Examples: []string{
+				`hap chat message send "to:#general" "@brave-otter can you review PR 12?"`,
 				`hap chat message send "from:brave-otter@laptop;to:#general" "tests are green on my branch"`,
 				`hap chat message send "to:#general" "who owns the schema change?"`,
 			},
@@ -141,6 +155,21 @@ func chatChannel(ctx context.Context, app *frontend.App, out io.Writer, args []s
 			return fmt.Errorf("usage: hap chat channel list")
 		}
 		return chatList(ctx, app, out)
+	case "leave":
+		name, _, err := chatChannelArg("leave", rest, nil)
+		if err != nil {
+			return err
+		}
+		name, was, err := app.ChatLeave(ctx, name)
+		if err != nil {
+			return err
+		}
+		if was {
+			fmt.Fprintf(out, "left #%s\n", name)
+		} else {
+			fmt.Fprintf(out, "you were not in #%s\n", name)
+		}
+		return nil
 	case "read":
 		limit := defaultChatReadLimit
 		name, _, err := chatChannelArg("read", rest, func(fs *flag.FlagSet) {
@@ -226,11 +255,7 @@ func chatList(ctx context.Context, app *frontend.App, out io.Writer) error {
 }
 
 func chatRead(ctx context.Context, app *frontend.App, out io.Writer, raw string, limit int) error {
-	name, err := app.ChatChannel(ctx, raw)
-	if err != nil {
-		return err
-	}
-	msgs, err := app.Chat.Latest(ctx, name, limit)
+	name, msgs, err := app.ChatRead(ctx, raw, limit)
 	if err != nil {
 		return err
 	}
@@ -251,11 +276,7 @@ func chatRead(ctx context.Context, app *frontend.App, out io.Writer, raw string,
 // reader, and its own words coming back would wake it to nothing (the same
 // echo `hap stream orchestrator` suppresses). The cursor still passes them.
 func chatStream(ctx context.Context, app *frontend.App, out io.Writer, raw string, resume int64, includeSelf bool) error {
-	name, err := app.ChatChannel(ctx, raw)
-	if err != nil {
-		return err
-	}
-	who, err := app.ChatSelf(ctx)
+	name, who, err := app.ChatFollow(ctx, raw)
 	if err != nil {
 		return err
 	}

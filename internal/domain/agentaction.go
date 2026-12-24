@@ -139,6 +139,11 @@ const (
 	// agent's) spelling of the agent, and like a snooze it takes no automation
 	// flock because it commits to no delivery either way.
 	AgentActionDeclareWait AgentActionKind = "declare_wait"
+	// AgentActionChatWake types the "you were mentioned" line into an idle
+	// agent's pane (ChatWakeLine). Queued by the agent's OWN daemon, never by a
+	// front end or another node: what is pending lives in that machine's chat
+	// log, so the row carries no payload.
+	AgentActionChatWake AgentActionKind = "chat_wake"
 )
 
 // AgentActionStatus is where a queued action stands.
@@ -174,7 +179,7 @@ func ValidAgentActionKind(kind AgentActionKind) bool {
 	switch kind {
 	case AgentActionDeliverReply, AgentActionSendTask, AgentActionSetMode, AgentActionCapture,
 		AgentActionFocus, AgentActionRename, AgentActionSetEnabled, AgentActionSetSnoozed,
-		AgentActionDeclareWait,
+		AgentActionDeclareWait, AgentActionChatWake,
 		AgentActionAcceptGeneratedTask:
 		return true
 	}

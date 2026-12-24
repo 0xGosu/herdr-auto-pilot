@@ -2492,6 +2492,7 @@ func TestConfigFieldRegistryParity(t *testing.T) {
 		// true: the opt-in value is the one that changes delivery.
 		"agents.claude_typed_input": "true",
 		"chat.enabled":              "true",
+		"chat.wake_on_mention":      "false",
 		// The action seeds ship OFF, so the sample is the opt-in value: it is
 		// the setting that changes behaviour, and the one worth round-tripping.
 		"safety.enable_never_auto_action_seeds": "true",

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
+	"github.com/0xGosu/herdr-auto-pilot/internal/control"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
 )
@@ -53,16 +55,10 @@ func (a *App) chatStore() (ports.ChatChannelStore, config.Config, error) {
 	return st, cfg, nil
 }
 
-// chatMachine is this machine's name in a sender, resolved exactly as the
-// daemon resolves the label it publishes for the node.
+// chatMachine is this machine's name in a sender (the daemon's chatMachine).
 func (a *App) chatMachine(cfg config.Config) string {
-	if l := domain.ChatLabel(cfg.Database.NodeLabel); l != "" {
-		return l
-	}
-	if h, err := os.Hostname(); err == nil && h != "" {
-		return domain.ChatLabel(h)
-	}
-	return domain.NodeLabelOrID(domain.NodeInfo{ID: a.Store.NodeID()})
+	host, _ := os.Hostname()
+	return domain.ChatMachine(cfg.Database.NodeLabel, host, a.Store.NodeID())
 }
 
 // ChatSelf works out who is running this command, from the pane it runs in.
@@ -155,7 +151,84 @@ func (a *App) ChatCreateChannel(ctx context.Context, raw string) (name string, c
 	created, err = st.CreateChatChannel(ctx, domain.ChatChannel{
 		Name: name, CreatedBy: who.Name + "@" + who.Machine, CreatedAt: a.now(),
 	})
-	return name, created, err
+	if err != nil {
+		return "", false, err
+	}
+	return name, created, a.chatJoin(ctx, who, name, true)
+}
+
+// chatJoin puts the running agent in a channel, which is what @channel reaches.
+// Nobody has to join first: using a channel is joining it. After `leave`, only
+// taking part again (rejoin) does.
+func (a *App) chatJoin(ctx context.Context, who ChatSender, channel string, rejoin bool) error {
+	if who.AgentID == "" || a.InOrchestratorPane {
+		return nil
+	}
+	terminal, err := a.Store.AgentTerminalID(ctx, who.AgentID)
+	if err != nil {
+		return err
+	}
+	return a.Chat.Join(ctx, channel, who.AgentID, terminal, rejoin)
+}
+
+// ChatLeave takes the running agent out of a channel, so @channel no longer
+// wakes it. A mention by name still does.
+func (a *App) ChatLeave(ctx context.Context, raw string) (name string, was bool, err error) {
+	if name, err = a.ChatChannel(ctx, raw); err != nil {
+		return "", false, err
+	}
+	who, err := a.ChatSelf(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if who.AgentID == "" || a.InOrchestratorPane {
+		return "", false, errors.New("only an agent is in a channel: run this from the agent's own pane")
+	}
+	terminal, err := a.Store.AgentTerminalID(ctx, who.AgentID)
+	if err != nil {
+		return "", false, err
+	}
+	was, err = a.Chat.Leave(ctx, name, who.AgentID, terminal)
+	return name, was, err
+}
+
+// ChatRead returns the channel's newest messages, oldest first, and counts the
+// running agent as having seen them: it joins the channel, and is not woken for
+// a mention it has just read.
+func (a *App) ChatRead(ctx context.Context, raw string, limit int) (string, []domain.ChatMessage, error) {
+	name, err := a.ChatChannel(ctx, raw)
+	if err != nil {
+		return "", nil, err
+	}
+	msgs, err := a.Chat.Latest(ctx, name, limit)
+	if err != nil {
+		return "", nil, err
+	}
+	// A pane nobody can identify may still read; it just joins nothing.
+	who, err := a.ChatSelf(ctx)
+	if err != nil || who.AgentID == "" {
+		return name, msgs, nil
+	}
+	if err := a.chatJoin(ctx, who, name, false); err != nil {
+		return "", nil, err
+	}
+	if len(msgs) > 0 {
+		err = a.Chat.MarkRead(ctx, name, who.AgentID, msgs[0].Seq, msgs[len(msgs)-1].Seq)
+	}
+	return name, msgs, err
+}
+
+// ChatFollow prepares to stream a channel: its name, and who is following it.
+func (a *App) ChatFollow(ctx context.Context, raw string) (string, ChatSender, error) {
+	name, err := a.ChatChannel(ctx, raw)
+	if err != nil {
+		return "", ChatSender{}, err
+	}
+	who, err := a.ChatSelf(ctx)
+	if err != nil {
+		return "", ChatSender{}, err
+	}
+	return name, who, a.chatJoin(ctx, who, name, false)
 }
 
 // ChatChannels lists every channel the fleet knows.
@@ -247,6 +320,14 @@ func (a *App) ChatSend(ctx context.Context, header, body string) (domain.ChatMes
 	if sent >= maxChatPerMinute {
 		return m, fmt.Errorf("not sent: %s posted %d messages in the last minute, the most allowed — wait, then say it in one message", who.Name, sent)
 	}
-	m.Seq, err = a.Chat.Append(ctx, m)
-	return m, err
+	if m.Seq, err = a.Chat.Append(ctx, m); err != nil {
+		return m, err
+	}
+	a.nudge(ctx, control.KindChat)
+	// The message is posted either way; a failure here must not read as "not
+	// sent", or the agent sends it again.
+	if err := a.chatJoin(ctx, who, h.Channel, true); err != nil {
+		slog.Warn("chat: could not record that the sender is in the channel", "channel", h.Channel, "error", err)
+	}
+	return m, nil
 }
