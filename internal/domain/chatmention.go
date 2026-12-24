@@ -33,6 +33,9 @@ type ChatWake struct {
 type ChatMentions struct {
 	Everyone bool
 	Names    []string // agent names, lower case, each once
+	// Full is the subset written as "@name@machine", which is what the
+	// orchestrator answers to.
+	Full []string
 }
 
 // None reports that the message names nobody here.
@@ -54,9 +57,9 @@ var chatCodeRE = regexp.MustCompile("(?s:```.*?```)|`[^`\n]+`")
 // rather than parsed, since a label is free text and may hold spaces.
 func ParseChatMentions(body, machine string) ChatMentions {
 	var out ChatMentions
-	add := func(name string) {
-		if name != "" && !slices.Contains(out.Names, name) {
-			out.Names = append(out.Names, name)
+	add := func(to *[]string, name string) {
+		if name != "" && !slices.Contains(*to, name) {
+			*to = append(*to, name)
 		}
 	}
 	body = chatCodeRE.ReplaceAllString(body, " ")
@@ -78,12 +81,14 @@ func ParseChatMentions(body, machine string) ChatMentions {
 			if !chatLabelAt(label, machine) {
 				continue
 			}
+			add(&out.Full, bare)
+			add(&out.Full, name)
 		} else if bare == ChatEveryone {
 			out.Everyone = true
 			continue
 		}
-		add(bare)
-		add(name)
+		add(&out.Names, bare)
+		add(&out.Names, name)
 	}
 	return out
 }

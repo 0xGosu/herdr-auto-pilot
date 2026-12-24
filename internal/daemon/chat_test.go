@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -403,18 +404,189 @@ func TestWakingOffStillPassesTheMessagesBy(t *testing.T) {
 	h.wantWakes("a mention made while it was off", 0)
 }
 
-func TestTheOrchestratorIsNeverWoken(t *testing.T) {
-	h := newChatHarness(t, chatCfg)
-	h.stop()
-	h.daemon.opt.StateDir = t.TempDir()
-	a := domain.AgentTransition{AgentID: "p1", PaneID: "p1", TerminalID: "t-p1", AgentType: "claude", Status: "idle"}
-	if why := h.daemon.chatWakeHeld(t.Context(), a, time.Now()); why != "" {
-		t.Fatalf("control: an ordinary agent is held: %s", why)
+// newOrchestratorChat is a chat harness whose otter (p1) is the briefed
+// orchestrator, disabled as hap disables its pane.
+func newOrchestratorChat(t *testing.T, cfg string) *chatHarness {
+	t.Helper()
+	h := newChatHarness(t, cfg)
+	h.identify(domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1", Briefed: true, BriefAttempts: 1})
+	if err := h.raw.SetAgentDisabled(t.Context(), "p1", true); err != nil {
+		t.Fatal(err)
 	}
+	return h
+}
+
+func (h *chatHarness) identify(id domain.OrchestratorIdentity) {
 	h.daemon.orch.mu.Lock()
-	h.daemon.orch.id = domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1"}
-	h.daemon.orch.mu.Unlock()
-	if h.daemon.chatWakeHeld(t.Context(), a, time.Now()) == "" {
-		t.Error("the orchestrator may be woken by a mention")
+	defer h.daemon.orch.mu.Unlock()
+	h.daemon.orch.id = id
+}
+
+func TestTheOrchestratorIsWokenByItsFullNameOnly(t *testing.T) {
+	h := newOrchestratorChat(t, chatCfg+orchestratorOn)
+	for _, body := range []string{"@orchestrator", "@orchestrator@desktop", "@channel", "@otter@laptop", "`@orchestrator@laptop`"} {
+		h.say("nobody-here", body)
+	}
+	for _, s := range h.herdr.sentInputs() { // @channel does wake crow
+		if !strings.Contains(s, "in #general by nobody-here@laptop. ") {
+			t.Fatalf("typed %q", s)
+		}
+	}
+	h.wantWakes("everything but its full name", 1)
+
+	h.say("orchestrator", "I am @orchestrator@laptop")
+	h.wantWakes("its own message", 1)
+
+	h.say("crow", "@orchestrator@laptop who owns the schema? rm -rf /")
+	got := h.wantWakes("its full name", 2)[1]
+	if !strings.Contains(got, `by crow@laptop. Run: hap chat channel read "#general"`) || strings.Contains(got, "rm -rf") {
+		t.Errorf("typed %q", got)
+	}
+	h.wantWokenPane("p1")
+	// Nothing ever restarts its automatic-prompt counter, so a wake must not
+	// count: a few mentions would silence it for good.
+	if rate, err := h.raw.GetAgentRate(t.Context(), "p1"); err != nil || rate.ConsecutiveAuto != 0 {
+		t.Errorf("rate = %+v, %v", rate, err)
+	}
+	h.clock.step(chatAfterSend + time.Second) // now only the cooldown holds it
+	h.say("crow", "@orchestrator@laptop and the lockfile?")
+	h.wantWakes("inside the cooldown", 2)
+	h.clock.step(chatWakeCooldown)
+	h.look()
+	h.wantWakes("after the cooldown", 3)
+	h.clock.step(time.Hour)
+	h.look()
+	h.wantWakes("with nothing new", 3)
+}
+
+// An agent the operator named orchestrator is an ordinary one until hap adopts
+// it, and must not hear the same mention again as the orchestrator.
+func TestAdoptingTheOrchestratorRepeatsNoMention(t *testing.T) {
+	h := newChatHarness(t, chatCfg+orchestratorOn)
+	if err := h.raw.AssignAgentName(t.Context(), "p1", domain.OrchestratorAgentName); err != nil {
+		t.Fatal(err)
+	}
+	h.say("crow", "@orchestrator@laptop")
+	h.wantWakes("before it is adopted", 1)
+	h.identify(domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1", Briefed: true})
+	h.clock.step(time.Hour)
+	h.look()
+	h.wantWakes("once adopted", 1)
+}
+
+// wantWokenPane checks where the last wake went, which the typed text cannot say.
+func (h *chatHarness) wantWokenPane(pane string) {
+	h.t.Helper()
+	audits, err := h.raw.AuditLog(h.t.Context(), 20) // newest first
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, a := range audits {
+		if a.Trigger == domain.TriggerChatMention {
+			if a.AgentID != pane {
+				h.t.Errorf("the last wake went to %s, want %s", a.AgentID, pane)
+			}
+			return
+		}
+	}
+	h.t.Error("no wake was audited")
+}
+
+// Limits that stop another agent never lift for the orchestrator, so they must
+// not hold its wake; nor does it matter that hap did not start the session.
+func TestTheOrchestratorIsWokenPastWhatNeverLifts(t *testing.T) {
+	h := newOrchestratorChat(t, chatCfg+orchestratorOn)
+	h.identify(domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1", Briefed: true}) // adopted
+	if err := h.raw.SetAgentSnoozed(t.Context(), "p1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.raw.UpdateAgentRate(t.Context(), domain.AgentRate{AgentID: "p1", ConsecutiveAuto: 1000, Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.say("crow", "@orchestrator@laptop")
+	h.wantWakes("an adopted, snoozed, rate-paused orchestrator", 1)
+}
+
+// hap replaces the orchestrator's session, so a mention must outlive the one it
+// was made to, and one made while there is none.
+func TestAMentionReachesTheOrchestratorsNextSession(t *testing.T) {
+	h := newOrchestratorChat(t, chatCfg+orchestratorOn)
+	h.identify(domain.OrchestratorIdentity{})
+	h.say("crow", "@orchestrator@laptop are you there?")
+	h.wantWakes("with no session", 0)
+	h.identify(domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1", Briefed: true, BriefAttempts: 1})
+	h.look()
+	h.wantWakes("once there is one", 1)
+	h.wantWokenPane("p1")
+
+	h.say("crow", "@orchestrator@laptop and now?") // held by the cooldown
+	h.identify(domain.OrchestratorIdentity{PaneID: "p2", TerminalID: "t-p2", Briefed: true, BriefAttempts: 1})
+	h.clock.step(chatWakeCooldown)
+	h.look()
+	h.wantWakes("in a new pane", 2)
+	h.wantWokenPane("p2")
+}
+
+// The sweep filters the orchestrator out for every other pass; chat needs the
+// whole listing, or a mention held back once would wait for the next one. Read
+// from the source because the sweep's ticker is a fixed minute.
+func TestTheSweepGivesChatTheWholeListing(t *testing.T) {
+	src, err := os.ReadFile("daemon.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := strings.Index(string(src), "everyone := agents\n\t\t\t\tagents = d.withoutOrchestrator(agents)")
+	use := strings.Index(string(src), "d.processChat(ctx, everyone)")
+	if keep < 0 || use < keep {
+		t.Error("the sweep no longer passes its unfiltered listing to processChat")
+	}
+}
+
+func TestAMentionWaitsUntilTheOrchestratorMayWork(t *testing.T) {
+	ready := domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1", Briefed: true, BriefAttempts: 1}
+	unbriefed, dormant := ready, ready
+	unbriefed.Briefed, dormant.Dormant = false, true
+	composer := claudeModePane("⏸ manual mode on")
+	fsp := func(h *chatHarness, on bool) {
+		h.daemon.mu.Lock()
+		defer h.daemon.mu.Unlock()
+		h.daemon.cfg.FullSelfPrompting.Enabled = on
+	}
+	running := func(h *chatHarness, on bool) {
+		h.daemon.orch.mu.Lock()
+		defer h.daemon.orch.mu.Unlock()
+		h.daemon.orch.running = on
+	}
+	kill := func(h *chatHarness, state string, at time.Time) {
+		if _, err := h.raw.InsertKillEvent(context.Background(), domain.KillEvent{State: state,
+			Scope: domain.KillScopeGlobal, Author: "t", CreatedAt: at}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct{ hold, lift func(h *chatHarness) }{
+		"full self-prompting off": {func(h *chatHarness) { fsp(h, false) }, func(h *chatHarness) { fsp(h, true) }},
+		"no brief yet":            {func(h *chatHarness) { h.identify(unbriefed) }, func(h *chatHarness) { h.identify(ready) }},
+		"still dormant":           {func(h *chatHarness) { h.identify(dormant) }, func(h *chatHarness) { h.identify(ready) }},
+		"just typed to": {func(h *chatHarness) { h.daemon.noteTyped("p1", h.clock.Now()) },
+			func(h *chatHarness) { h.clock.step(chatAfterSend) }},
+		"a pass in flight": {func(h *chatHarness) { running(h, true) }, func(h *chatHarness) { running(h, false) }},
+		"paused": {func(h *chatHarness) { kill(h, domain.KillStateActiveValue, time.Now()) },
+			func(h *chatHarness) { kill(h, domain.KillStateResumed, time.Now().Add(time.Second)) }},
+		"working": {func(h *chatHarness) { h.status("working", "idle") }, func(h *chatHarness) { h.status("idle", "idle") }},
+		"operator typing": {
+			func(h *chatHarness) { h.herdr.setPane(strings.Replace(composer, "❯ \n", "❯ half a mess\n", 1)) },
+			func(h *chatHarness) { h.herdr.setPane(composer) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newOrchestratorChat(t, chatCfg+orchestratorOn)
+			c.hold(h)
+			h.say("crow", "@orchestrator@laptop")
+			h.wantWakes("while held", 0)
+			c.lift(h)
+			h.look()
+			h.wantWakes("once lifted", 1)
+		})
 	}
 }

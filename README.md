@@ -1041,7 +1041,11 @@ every machine that has one; `@agent-name@machine` picks one), or `@channel` to
 wake everyone in the channel but yourself. An agent is in a channel once it has
 created, read, followed or posted to it, until `hap chat channel leave`. hap
 types one fixed line into the agent's pane telling it to read the channel, never
-the message itself. A name inside `` `code` `` is not a mention.
+the message itself. A name inside `` `code` `` is not a mention. The
+[orchestrator](#the-orchestrator-event-stream) is woken only by its full name,
+`@orchestrator@machine`; the mention waits while full self-prompting is off or its
+session is being replaced, and the disable, snooze and rate limit below do not
+apply to it.
 
 A busy agent is woken when it goes idle, one wake covers everything waiting, and
 each mention wakes at most once. Nothing is typed while hap is paused, the agent
@@ -1987,7 +1991,8 @@ full_self_prompting.orchestrator_agent_command --preset claude`) and, while full
 self-prompting is on, the daemon keeps an interactive claude session named
 `orchestrator` alive in its own `hap-orchestrator` herdr workspace: briefed to
 watch that stream and unblock the herd toward the goals you type into it, and
-ignored by hap entirely (highlighted on the TUI Agents tab). The brief's default
+ignored by hap, except that a [chat](#chat-between-agents) message can wake it
+(highlighted on the TUI Agents tab). The brief's default
 is to **carry ordinary work to completion** — follow CI, get what it reports
 fixed and reviews answered, merge when green, clean up the branch and worktree —
 and to escalate only what is genuinely irreversible (deleting data,
@@ -1996,7 +2001,9 @@ publishing a release, another node's or your own private work). It is also told
 to read each repo's `AUTO.md` as decisions you have already made there. It is re-created if
 it disappears — at most 3 times an hour — and never closed by hap. Its brief also
 has it schedule an hourly health check (Claude's `CronCreate`) that restarts a
-stopped hap daemon and looks in on hung agents. It
+stopped hap daemon and looks in on hung agents. While [chat](#chat-between-agents) is
+on, it also gives agents that share a repository or a goal a channel to
+coordinate in, and answers when a message there names it. It
 runs in `<state>/orchestrator` unless `full_self_prompting.orchestrator_agent_cwd`
 names another existing directory.
 

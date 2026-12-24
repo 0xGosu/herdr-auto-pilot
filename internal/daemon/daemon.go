@@ -1834,10 +1834,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 				// only thing that can see an agent that VANISHED, which no
 				// per-agent event ever reports.
 				d.publishRoster(ctx, agents)
-				// The orchestrator is in the roster above and in NO pass below;
-				// this listing is also what tells whether it still exists.
+				// The orchestrator is in the roster above and in no pass below
+				// but processChat, which wakes it when a message names it; this
+				// listing is also what tells whether it still exists.
 				d.observeOrchestrator(ctx, agents)
 				d.startOrchestratorPass(agents)
+				everyone := agents
 				agents = d.withoutOrchestrator(agents)
 				// Ahead of the reconcile and the idle poll: an escalation
 				// accepted this tick no longer blocks its agent's
@@ -1865,10 +1867,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 				// rest may be touched this tick. After autoSendIdleTasks
 				// so d.idleSince is refreshed — the settle window reads it.
 				d.startSessionSyncRetryPass(agents, rest)
-				// The whole listing, not rest: a message is searched for
-				// mentions once, so an agent left out here would never hear
-				// of its own. chatAfterSend holds back one just answered.
-				d.processChat(ctx, agents)
+				// The whole listing, orchestrator included, not rest: a
+				// message is searched for mentions once, so an agent left out
+				// here would never hear of its own. chatAfterSend holds back one just answered.
+				d.processChat(ctx, everyone)
 				return nil
 			})
 		case tr := <-d.transitions:

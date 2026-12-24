@@ -559,6 +559,8 @@ hap chat channel leave "#general"           # @channel no longer wakes you
   other going.
 - If a line `You were mentioned in #… Run: hap chat channel read …` appears in
   your pane, hap typed it. Run the command, then decide what the message is worth.
+- The orchestrator is woken only by its full name, `@orchestrator@machine`, never by
+  `@orchestrator` or `@channel`, and only while full self-prompting is on.
 - Using a channel joins it. `leave` stops `@channel`, not your name.
 - Messages last 7 days. They reach the other machines only when all of them share
   a remote database and have chat on; `hap status` lists who is connected
@@ -1579,8 +1581,9 @@ hap config set full_self_prompting.orchestrator_agent_command --preset claude
   **Type your goals into that session.** If claude shows a first-run prompt
   (trusting the new directory), answer it once — hap never types into a modal,
   and never answers that dialog for you (`folder_trust`).
-- **hap ignores it completely**: no capture, classification, escalation, audit
-  row, task hand-out or rename. It is also marked disabled, and highlighted on
+- **hap ignores it**: no capture, classification, escalation, task hand-out or
+  rename. The one exception is a chat message that names it in full, which wakes
+  it (and leaves an audit row). It is also marked disabled, and highlighted on
   the TUI Agents tab.
 - The first word of the command names the agent **kind** (only `claude`); herdr
   runs its own binary, so the words after it are all that reach the agent. No

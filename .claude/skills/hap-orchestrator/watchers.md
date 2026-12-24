@@ -40,13 +40,18 @@ and gap/reset. `agent.mode … promote=<mode>` is acted on, not reported: run
 
 **An hourly health check**, as a cron: `hap status` and `hap agents`; if paused,
 only watch; start a dead daemon with `hap daemon --ensure`; read the screen of
-anything stuck and unblock it; report only if something needed action.
+anything stuck and unblock it; `read` your agents' chat channels; report only if something needed action.
+
+**A chat channel needs none.** When a message names you in full,
+`@orchestrator@<your machine>`, hap types a line into your pane. Arm one on
+`hap chat channel stream` only to see every message, or while waking is off —
+[chat.md](chat.md).
 
 Both go away while full self-prompting is off: hap messages you to stop the
 Monitor and delete the cron, then messages you again to re-arm both when the mode
 returns. See [dormancy](SKILL.md#dormancy).
 
-That is the standing set. Adding a third is the exception, not the routine.
+That is the standing set. Adding anything else is the exception, not the routine.
 
 ## when a watcher is actually justified
 

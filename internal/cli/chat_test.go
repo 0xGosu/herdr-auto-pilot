@@ -321,6 +321,23 @@ func TestChatReadDropsTheWakesItShows(t *testing.T) {
 	}
 }
 
+// The orchestrator's wakes are kept under its name, not its pane.
+func TestTheOrchestratorsReadDropsItsWakes(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	runCLI(t, app, "chat", "message", "send", "to:#general", "@orchestrator@laptop")
+	if err := app.Chat.RecordScan(t.Context(), 1, []domain.ChatWake{
+		{Seq: 1, Channel: "general", AgentID: domain.OrchestratorAgentName}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p9")
+	app.InOrchestratorPane = true
+	runCLI(t, app, "chat", "channel", "read", "#general")
+	if w, err := app.Chat.PendingWakes(t.Context()); err != nil || len(w) != 0 {
+		t.Errorf("wakes left after its own read: %+v, %v", w, err)
+	}
+}
+
 func TestTheRelayPasswordIsNeverPrinted(t *testing.T) {
 	app, _ := chatApp(t)
 	runCLI(t, app, "config", "set", "database.libsql_url", "libsql://hap.example.com")

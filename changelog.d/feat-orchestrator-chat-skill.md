@@ -1,0 +1,2 @@
+- Added waking the orchestrator from `hap chat`: a message that names it in full, `@orchestrator@machine`, makes it read the channel and answer (while full self-prompting is on; plain `@orchestrator` and `@channel` do not wake it)
+- Taught the orchestrator to use `hap chat`: while chat is on, it gives agents that share a repository or a goal a channel to coordinate in

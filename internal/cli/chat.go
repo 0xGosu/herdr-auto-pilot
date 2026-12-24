@@ -113,6 +113,8 @@ func chatCommands() []Command {
 				"  @agent-name           that agent, on every machine that has one\n" +
 				"  @agent-name@machine   that agent on one machine\n" +
 				"  @channel              every agent in the channel except you\n\n" +
+				"The orchestrator answers only to its full name, @orchestrator@machine, and only\n" +
+				"while full self-prompting is on.\n\n" +
 				"hap types one fixed line into the agent's pane telling it to read the channel,\n" +
 				"never the message. A busy agent is woken when it goes idle, one wake covers\n" +
 				"everything waiting, and each mention wakes at most once. Nobody is woken while\n" +

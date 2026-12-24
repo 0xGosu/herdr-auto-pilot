@@ -681,6 +681,10 @@ func TestOrchestratorBriefShape(t *testing.T) {
 		// orchestrator's own pane; the brief declares the actor explicitly so
 		// every command it runs is audited as the orchestrator's.
 		"`HAP_ACTOR=orchestrator hap escalations`",
+		// It answers only to its full name, so a brief that does not say so
+		// leaves the agents calling a name nobody hears.
+		"`@orchestrator@<machine>`", "never to acknowledge",
+		"or post it in chat",
 	} {
 		if !strings.Contains(orchestratorBrief, want) {
 			t.Errorf("the brief does not mention %s", want)
@@ -774,6 +778,14 @@ func TestOrchestratorBootstrapsItsSkillsOnDisk(t *testing.T) {
 	h, _, state := newOrchHarness(t, orchestratorOn, nil)
 	waitFor(t, 5*time.Second, func() bool { return h.daemon.orchestratorIdentity().Briefed })
 	waitOrchestratorIdle(t, h)
+
+	// The brief was typed just now, which is what holds back a chat wake.
+	h.daemon.mu.RLock()
+	_, noted := h.daemon.lastAutoSend[h.daemon.orchestratorIdentity().PaneID]
+	h.daemon.mu.RUnlock()
+	if !noted {
+		t.Error("the brief was not noted as typed")
+	}
 
 	base := filepath.Join(state, orchestratorDirName, ".claude", "skills")
 	hap := filepath.Join(base, "hap", skilldoc.SkillFileName)
@@ -1200,6 +1212,12 @@ func TestOrchestratorWakesADormantSessionFromTheStartupPass(t *testing.T) {
 	if len(sent) != 1 || !strings.Contains(sent[0], wakeMarker) {
 		t.Fatalf("sends = %q, want exactly the wake", sent)
 	}
+	h.daemon.mu.RLock()
+	_, noted := h.daemon.lastAutoSend["wO:p4"]
+	h.daemon.mu.RUnlock()
+	if !noted {
+		t.Error("the wake was not noted as typed, so a chat wake could follow it at once")
+	}
 	if created, started, lookups := l.snapshot(); len(created) != 0 || len(started) != 0 || lookups != 0 {
 		t.Fatalf("a live dormant session was looked up or replaced: created=%q started=%q lookups=%d",
 			created, started, lookups)
@@ -1230,13 +1248,15 @@ func TestOrchestratorModeOffPassCreatesNothing(t *testing.T) {
 // tools to stand down and re-arm, the HAP_ACTOR prefix, the PATH fallback, and
 // the wake's fresh (non-resumed) Monitor.
 func TestOrchestratorDormancyMessageShape(t *testing.T) {
-	for _, want := range []string{"TaskStop", "CronDelete", "CronList", "`hap stream orchestrator`", dormantMarker} {
+	for _, want := range []string{"TaskStop", "CronDelete", "CronList", "`hap stream orchestrator`",
+		"`hap chat channel stream`", dormantMarker} {
 		if !strings.Contains(orchestratorDormantNudge, want) {
 			t.Errorf("the dormant message does not mention %s", want)
 		}
 	}
 	for _, want := range []string{"CronCreate", "CronList", "TaskStop", "`hap stream orchestrator`", "without `--resume`",
-		"`HAP_ACTOR=orchestrator`", "{self}", "{skills}", "`hap escalations`", wakeMarker} {
+		"`HAP_ACTOR=orchestrator`", "{self}", "{skills}", "`hap escalations`", wakeMarker,
+		"`hap chat channel read \"#<name>\"`"} {
 		if !strings.Contains(orchestratorWakeNudge, want) {
 			t.Errorf("the wake message does not mention %s", want)
 		}

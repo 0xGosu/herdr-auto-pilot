@@ -237,7 +237,11 @@ func (a *App) ChatRead(ctx context.Context, raw string, limit int) (string, []do
 		return "", nil, err
 	}
 	if len(msgs) > 0 {
-		err = a.Chat.MarkRead(ctx, name, who.AgentID, msgs[0].Seq, msgs[len(msgs)-1].Seq)
+		key := who.AgentID
+		if a.InOrchestratorPane {
+			key = domain.OrchestratorAgentName // the daemon's chatKey
+		}
+		err = a.Chat.MarkRead(ctx, name, key, msgs[0].Seq, msgs[len(msgs)-1].Seq)
 	}
 	return name, msgs, err
 }

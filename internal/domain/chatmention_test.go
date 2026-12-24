@@ -42,6 +42,10 @@ func TestParseChatMentions(t *testing.T) {
 			t.Errorf("%q = %+v, want names %v everyone %v", c.body, got, c.names, c.everyone)
 		}
 	}
+	full := ParseChatMentions("@orchestrator @otter@laptop @orchestrator@desktop @orchestrator@laptop.", "laptop").Full
+	if !reflect.DeepEqual(full, []string{"otter", "orchestrator"}) {
+		t.Errorf("written in full = %v", full)
+	}
 	if got := ParseChatMentions("@otter@my mac (home) hi", "my mac (home)"); len(got.Names) != 1 {
 		t.Errorf("a label with spaces was not matched: %+v", got)
 	}
