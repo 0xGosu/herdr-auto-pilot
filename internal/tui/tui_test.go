@@ -428,6 +428,7 @@ func TestSeeRuleLeavesDepartingTabMemory(t *testing.T) {
 			m.cursors[tabEscalations])
 	}
 	// And it survives the round trip back.
+	m = press(t, m, "shift+tab") // Chat
 	m = press(t, m, "shift+tab") // Audit
 	m = press(t, m, "shift+tab") // Escalations
 	if m.tab != tabEscalations || m.cursors[m.tab] != 3 {

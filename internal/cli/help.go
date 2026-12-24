@@ -154,7 +154,8 @@ func buildCommands() {
 			Group:   groupCore,
 			Summary: "run the interactive TUI control pane",
 			Usage:   []string{"hap tui"},
-			Details: "Tabs: Agents, Tasks, Escalations, Audit, Rules, Config, Pause/Kill.\n" +
+			Details: "Tabs: Agents, Tasks, Escalations, Audit, Chat, Rules, Config, Pause/Kill.\n" +
+				"Chat lists the channels and follows an opened one live; it only reads.\n" +
 				"Nearly everything the TUI does is also a CLI verb, which is what scripts and AI\n" +
 				"agents should use — the Config tab's `hap` symlink shortcut is `hap link`, and\n" +
 				"the daemon-stderr viewer (`!`) is `hap status --stderr`.\n" +

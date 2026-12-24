@@ -1773,13 +1773,15 @@ on upgrade — see [the orchestrator agent](#the-orchestrator-agent) above.
 
 `hap tui` (or the herdr pane) is a convenience, not a capability: every config
 key and every action it offers is reachable from the CLI alone. Tabs: Agents,
-Tasks, Escalations, Audit, Rules, Config, Pause/Kill. The Audit tab's **BY**
+Tasks, Escalations, Audit, Chat, Rules, Config, Pause/Kill. The Audit tab's **BY**
 column says who settled a row — `op` (you), `orch` (the orchestrator agent),
 `-` (hap itself, or not recorded) — and its detail view spells it out as
 `Settled by`. `/` searches on most tabs, `v`
 opens a detail view, `space` marks a run for batch actions. The escalation
 detail offers confirm, resolve, dismiss, and **retry LLM** (the twin of
-`hap escalations retry <id>`). On the Rules tab, `+`/`-` nudge the selected
+`hap escalations retry <id>`). The Chat tab lists the channels and what is new in
+them, and `enter` follows one live; it only reads, so post with `hap chat message
+send`. On the Rules tab, `+`/`-` nudge the selected
 rule's confirmation streak (the twin of `hap signatures confirm [--delta N]`,
 graduating or demoting it at `graduation_n`) and `0` resets it.
 

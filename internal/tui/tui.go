@@ -49,20 +49,21 @@ const (
 	tabTasks      // aggregated checklist items of every configured task source
 	tabEscalations
 	tabAudit
+	tabChat       // chat channels, read only (chat.go)
 	tabSignatures // "Rules": learned signatures (list/inspect/delete)
 	tabConfig     // config fields, never-auto patterns, task sources
 	tabKill
 	tabCount
 )
 
-var tabNames = []string{"Agents", "Tasks", "Escalations", "Audit", "Rules", "Config", "Pause/Kill"}
+var tabNames = []string{"Agents", "Tasks", "Escalations", "Audit", "Chat", "Rules", "Config", "Pause/Kill"}
 
 // isList reports whether t renders a scrollable, searchable row list. Config
 // is the one exception: it windows over display LINES rather than rows (headers
 // interleave with items), so it carries its own scroll helpers.
 func (t tab) isList() bool {
 	return t == tabAgents || t == tabTasks || t == tabEscalations || t == tabAudit ||
-		t == tabSignatures || t == tabKill
+		t == tabChat || t == tabSignatures || t == tabKill
 }
 
 type refreshMsg struct {
@@ -77,7 +78,11 @@ type refreshMsg struct {
 	// locator alone — a row's group index for them is len(tasks)+k, which every
 	// "is this a configured source?" guard already reads as "no".
 	fleetTasks []frontend.TaskGroup
-	cfg        config.Config
+	// chatChannels is the fleet's channel list. Its error is apart from err: it
+	// must not take the other tabs down.
+	chatChannels []domain.ChatChannel
+	chatErr      error
+	cfg          config.Config
 	// daemonHealth combines lock + heartbeat + crash-loop state for the health
 	// banner, so the operator sees a hung/degraded/crash-looping daemon that
 	// otherwise looks identical to "all quiet" (no escalations).
@@ -932,6 +937,9 @@ type detailView struct {
 	// the in-overlay actions (e/x/f) act on the item ON SCREEN even if a
 	// background refresh moved the list cursor. nil for non-task details.
 	task *taskRow
+	// chat is the channel an overlay follows (chat.go), nil on every other one.
+	// It has no title of its own: that one changes with the scroll position.
+	chat *chatView
 }
 
 // ruleItem is one navigable row of the Config tab. "scoped-pattern" and
@@ -962,6 +970,7 @@ type Model struct {
 
 	tab     tab
 	data    refreshMsg
+	chat    chatState   // Chat tab
 	items   []ruleItem  // Config tab rows, rebuilt on refresh
 	sigMode domain.Mode // Rules tab display filter: "" = all
 	// sigSemantic holds the last semantic (embedding) search on the Rules tab.
@@ -2110,7 +2119,7 @@ func (m Model) renderStarting(b *strings.Builder) {
 
 // refreshSteps is how many reads refreshDataProgress reports. Kept beside it:
 // a count that drifted from the calls would stall the bar short of 100%.
-const refreshSteps = 9
+const refreshSteps = 10
 
 // refreshDataProgress is refreshData reporting each read as it lands.
 //
@@ -2163,6 +2172,7 @@ func refreshDataProgress(ctx context.Context, app *frontend.App, progress func(l
 			msg.signatures, sigErr = app.Signatures(ctx, domain.SignatureFilter{})
 			step("learned rules")
 		},
+		func() { msg.chatChannels, msg.chatErr = app.ChatRegistry(ctx); step("chat channels") },
 	)
 	// A failed refresh replaces the TUI's data wholesale, so it carries
 	// exactly what the sequential version did: the reads BEFORE the failing
@@ -2607,7 +2617,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			setupCmd = m.maybeStartLLMDetect(msg.cfg)
 			m.maybeOfferLLMSetup()
 		}
-		return m, setupCmd
+		chatCmd := m.refreshChat(msg) // apart from the return: it changes m
+		return m, tea.Batch(setupCmd, chatCmd)
+	case chatTickMsg:
+		return m.handleChatTick(msg)
+	case chatMsg:
+		m.handleChat(msg)
+		return m, nil
 	case llmDetectedMsg:
 		m.llmSetup.results = msg.results
 		m.maybeOfferLLMSetup()
@@ -2729,6 +2745,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastUpdateCheck = time.Now()
 			cmds = append(cmds, m.updateCheckCmd())
 		}
+		if m.tab != tabChat { // for the count on the tab; on it, chatTickMsg polls
+			cmds = append(cmds, m.chatPollIfIdle())
+		}
 		return m, tea.Batch(cmds...)
 	case updateCheckedMsg:
 		m.updateChecking = false
@@ -2813,7 +2832,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// zero value means "use time.Now()", so a set one is a choice).
 			m.now = m.lastActivity
 		}
+		before := m.tab
 		next, cmd := m.handleKey(msg)
+		if mdl, ok := next.(Model); ok && mdl.tab == tabChat && before != tabChat {
+			cmd = tea.Batch(cmd, mdl.enterChat())
+			next = mdl
+		}
 		if !wasSlow {
 			return next, cmd
 		}
@@ -2849,13 +2873,17 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m, tea.Quit
 		case "up", "k":
-			if m.detail.offset > 0 {
-				m.detail.offset--
-			}
+			m.scrollDetail(-1)
 		case "down", "j":
-			if m.detail.offset < max(0, len(m.detail.lines)-m.detailPageSize()) {
-				m.detail.offset++
-			}
+			m.scrollDetail(1)
+		case "pgup":
+			m.scrollDetail(-m.detailPageSize())
+		case "pgdown":
+			m.scrollDetail(m.detailPageSize())
+		case "home":
+			m.scrollDetail(-len(m.detail.lines))
+		case "end":
+			m.scrollDetail(len(m.detail.lines))
 		case "tab", "right":
 			// Tab-switching works from inside the overlay: close it and
 			// move on, no extra esc needed. (On an escalation detail, `l` is
@@ -3253,6 +3281,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.sendSelectedTask()
 		case tabEscalations:
 			return m.confirmSelected()
+		case tabChat:
+			return m.openChannel()
 		case tabSignatures:
 			return m.viewSignatureDetail()
 		case tabConfig:
@@ -3298,6 +3328,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "v":
 		if m.tab == tabSignatures {
 			return m.viewSignatureDetail()
+		}
+		if m.tab == tabChat {
+			return m.openChannel()
 		}
 		return m.viewSelected()
 	case "!":
@@ -3646,6 +3679,8 @@ func (m Model) rowCountFor(t tab) int {
 		return len(m.visibleEscalations())
 	case tabAudit:
 		return len(m.visibleAudit())
+	case tabChat:
+		return len(m.visibleChatRows())
 	case tabSignatures:
 		return len(m.visibleSignatures())
 	case tabConfig:
@@ -5873,7 +5908,7 @@ func (m Model) chromeRows() int {
 	if m.tab == tabSignatures && m.sigMode != "" {
 		chrome++
 	}
-	if m.tab == tabAgents || m.tab == tabEscalations || m.tab == tabAudit || m.tab == tabSignatures {
+	if m.tab == tabAgents || m.tab == tabEscalations || m.tab == tabAudit || m.tab == tabChat || m.tab == tabSignatures {
 		chrome++ // these list tabs render a column header row
 	}
 	if m.message != "" {
@@ -7881,16 +7916,7 @@ func (m Model) View() string {
 	fmt.Fprintf(&b, "%s  %s\n", head, state)
 
 	var tabs []string
-	for i, name := range tabNames {
-		label := fmt.Sprintf(" %s ", name)
-		if i == int(tabEscalations) && len(m.data.escalations) > 0 {
-			label = fmt.Sprintf(" %s(%d) ", name, len(m.data.escalations))
-		}
-		if i == int(tabTasks) {
-			if p := frontend.PendingTasks(m.data.tasks); p > 0 {
-				label = fmt.Sprintf(" %s(%d) ", name, p)
-			}
-		}
+	for i, label := range m.tabLabels() {
 		if tab(i) == m.tab {
 			tabs = append(tabs, st.activeTab.Render(label))
 		} else {
@@ -8015,6 +8041,8 @@ func (m Model) View() string {
 		m.renderEscalations(&b)
 	case tabAudit:
 		m.renderAudit(&b)
+	case tabChat:
+		m.renderChat(&b)
 	case tabSignatures:
 		m.renderSignatures(&b)
 	case tabConfig:
@@ -8078,6 +8106,34 @@ func (m Model) View() string {
 	return b.String()
 }
 
+// tabLabels returns the tab row's labels, tightened to fit the pane: the row is
+// emitted unclamped, and one that wrapped would break the pane's row budget.
+func (m Model) tabLabels() []string {
+	counts := map[tab]int{
+		tabEscalations: len(m.data.escalations),
+		tabTasks:       frontend.PendingTasks(m.data.tasks),
+		tabChat:        m.chatNew(),
+	}
+	labels := make([]string, len(tabNames))
+	for _, form := range []struct {
+		pad    string
+		counts bool
+	}{{" ", true}, {"", true}, {"", false}} {
+		width := len(labels) - 1 // the separators
+		for i, name := range tabNames {
+			if n := counts[tab(i)]; n > 0 && form.counts {
+				name = fmt.Sprintf("%s(%d)", name, n)
+			}
+			labels[i] = form.pad + name + form.pad
+			width += runewidth.StringWidth(labels[i])
+		}
+		if width <= m.headerWidth() {
+			break
+		}
+	}
+	return labels
+}
+
 func (m Model) helpLine() string {
 	if m.detail != nil {
 		preview := ""
@@ -8122,6 +8178,9 @@ func (m Model) helpLine() string {
 		}
 		if m.detail.task != nil {
 			return "enter/y: send to agent  e: edit  x: delete  f: focus in herdr  ↑/↓: scroll  tab: switch tab  " + closeKeys
+		}
+		if m.detail.chat != nil {
+			return "↑/↓/pgup/pgdn: scroll  home/end: oldest/latest  tab: switch tab  " + closeKeys
 		}
 		return "↑/↓: scroll  tab: switch tab" + rule + retry + preview + "  " + closeKeys
 	}
@@ -8173,6 +8232,8 @@ func (m Model) helpLine() string {
 		return "enter: confirm+send  y: confirm only (marked)  c: correct (+send?)  l: retry LLM  f: focus in herdr  t: see rule" + seed + "  space: mark  x: delete  X: prune old  v: details  /: search  (» = answer in flight)  " + common
 	case tabAudit:
 		return "c: correct decision  v: details  t: see rule  /: search  " + common
+	case tabChat:
+		return "enter/v: open and follow  /: search  " + common
 	case tabSignatures:
 		return "enter/v: details  x: delete  0: reset  +/-: streak  f: filter mode  /: search  " + common
 	case tabConfig:
@@ -8291,10 +8352,18 @@ func (m Model) renderSignatures(b *strings.Builder) {
 // renderDetail draws the open detail overlay in place of the tab body.
 func (m Model) renderDetail(b *strings.Builder) {
 	st := m.styles()
-	fmt.Fprintf(b, "%s\n\n", st.title.Render(m.detail.title))
+	title := m.detail.title
+	if m.detail.chat != nil {
+		title = m.chatTitle()
+	}
+	fmt.Fprintf(b, "%s\n\n", st.title.Render(title))
 	page := m.detailPageSize()
 	lines := m.detail.lines
 	start := min(m.detail.offset, max(0, len(lines)-1))
+	if c := m.detail.chat; c != nil && c.follow {
+		// Worked out here, because the page's size changes under an open view.
+		start = max(0, len(lines)-page)
+	}
 	end := min(start+page, len(lines))
 	for _, ln := range lines[start:end] {
 		fmt.Fprintln(b, ln)

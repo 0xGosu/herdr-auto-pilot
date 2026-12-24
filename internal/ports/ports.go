@@ -320,6 +320,12 @@ type ChatLog interface {
 	SentSince(ctx context.Context, node, agent string, since time.Time) (int, error)
 	// Counts returns how many retained messages each channel has.
 	Counts(ctx context.Context) (map[string]int, error)
+	// Newest returns the last message of every channel that has one.
+	Newest(ctx context.Context) ([]domain.ChatMessage, error)
+	// Recent returns the newest messages of all channels, oldest first.
+	Recent(ctx context.Context, limit int) ([]domain.ChatMessage, error)
+	// CountSince counts the channel's messages after seq.
+	CountSince(ctx context.Context, channel string, after int64) (int, error)
 	// Prune deletes messages stored before cutoff, and the wakes they caused.
 	Prune(ctx context.Context, cutoff time.Time) (int64, error)
 

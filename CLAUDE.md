@@ -254,6 +254,11 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   out per message is what the loop must not do. `chat channel read` keeps what it showed from waking its reader
   (`MarkRead`); `stream` does not, because a line printed into a background process proves nobody read it.
   An agent with an auto-send claim or an unconfirmed hand-out is held: `working` is what confirms a hand-out.
+- The TUI's Chat tab (`internal/tui/chat.go`, `frontend/chatwatch.go`) only reads, and never through `ChatRead` /
+  `ChatFollow`: those join the pane's agent and settle its mentions. It has its own poll: `ChangeKey` leaves
+  chat.db out on purpose (a message would cost a full refresh), and following must not end with the idle
+  backoff. Its state is on `Model`, not in `refreshMsg`, which a failed refresh replaces. Every row of a body is
+  indented, wrapped rows included (`chatLines`).
 - Between machines (`internal/chatmesh`, own goroutine, off the select loop): the outbox row (`deliveries` in
   chat.db) goes only when the PEER confirms it stored the message; everything else — `chat_held`, a new
   connection — is another copy, deduped by id. The lower node id offers; an answer counts only for the session it
