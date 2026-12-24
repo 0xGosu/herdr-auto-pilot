@@ -345,6 +345,9 @@ func (m *Model) scrollDetail(by int) {
 }
 
 func (m Model) visibleChatRows() []frontend.ChatChannelRow {
+	if !m.chat.enabled { // turned off while this runs: nothing is read any more
+		return nil
+	}
 	if m.query[tabChat] == "" {
 		return m.chat.rows
 	}
@@ -359,6 +362,9 @@ func (m Model) visibleChatRows() []frontend.ChatChannelRow {
 
 // chatNew is how many messages came in that nobody looked at here.
 func (m Model) chatNew() int {
+	if !m.chat.enabled {
+		return 0
+	}
 	n := 0
 	for _, r := range m.chat.rows {
 		n += r.New
@@ -372,6 +378,12 @@ const (
 	// The width before the last column: 24+6+5+12 and five gap cells.
 	chatRowPrefix = 52
 )
+
+// chatPreview is a message for a one-line row. A tab counts as no cell when a row
+// is cut to size, and the terminal then draws several.
+func chatPreview(msg domain.ChatMessage) string {
+	return msg.Sender() + ": " + strings.ReplaceAll(msg.Body, "\t", " ")
+}
 
 func (m Model) renderChat(b *strings.Builder) {
 	st := m.styles()
@@ -411,7 +423,7 @@ func (m Model) renderChat(b *strings.Builder) {
 			fresh = fmt.Sprint(r.New)
 		}
 		if r.Last.Seq > 0 {
-			latest = r.Last.Sender() + ": " + r.Last.Body
+			latest = chatPreview(r.Last)
 		}
 		line := fmt.Sprintf(chatRowFmt, runewidth.FillRight(oneLine("#"+r.Name, chatNameColWidth), chatNameColWidth),
 			fmt.Sprint(r.Messages), fresh, humanizeWhen(r.Last.SentAt.Local(), m.renderNow()), oneLine(latest, width))
@@ -443,8 +455,8 @@ func (m Model) renderChatFeed(b *strings.Builder, room int) {
 		if msg.Seq > m.chat.seenIn(msg.Channel) {
 			mark = "•"
 		}
-		line := oneLine(fmt.Sprintf("%s %s #%s %s: %s", mark, msg.SentAt.Local().Format("Jan _2 15:04"),
-			msg.Channel, msg.Sender(), strings.ReplaceAll(msg.Body, "\t", " ")), m.contentWidth())
+		line := oneLine(fmt.Sprintf("%s %s #%s %s", mark, msg.SentAt.Local().Format("Jan _2 15:04"),
+			msg.Channel, chatPreview(msg)), m.contentWidth())
 		if mark != " " {
 			line = st.warn.Render(line)
 		}

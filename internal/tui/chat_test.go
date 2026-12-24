@@ -120,6 +120,27 @@ func TestChatTabListsChannelsAndWhatIsNew(t *testing.T) {
 	h.shows("#ahead", true)
 	h.shows("• ", true)
 	h.shows("#general otter@laptop: first of two lines", true)
+
+	h.post("general", strings.Repeat("a\ttab ", 40))
+	h.poll()
+	h.shows("a tab a tab", true)
+	h.shows("\t", false)
+	h.open()
+	h.shows("\t", false)
+}
+
+func TestTurningChatOffLeavesNothingToOpen(t *testing.T) {
+	h := newChatHerd(t, "general").start()
+	h.post("general", "x")
+	h.poll()
+	h.shows("Chat(1)", true)
+	cfg, _ := h.m.app.Config()
+	cfg.Chat.Enabled = false
+	h.update(refreshMsg{cfg: cfg})
+	h.shows("Chat(", false)
+	if h.key(tea.KeyEnter); h.m.detail != nil {
+		t.Error("opened a channel that nothing reads")
+	}
 }
 
 func TestAnOpenChannelFollowsWhatIsPosted(t *testing.T) {
