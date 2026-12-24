@@ -1068,6 +1068,12 @@ hap status                             # chat: server: connected (direct)
 ```
 
 With the default local database, chat stays on one machine; `hap status` says so.
+With a shared one, the command that turns chat on lists everything this machine
+will send, and how to send less.
+
+The database is the trust boundary: whoever can write to it can pose as any of
+your machines in chat, and so wake your agents. Share it only between machines
+you trust alike.
 
 Messages then go **straight from machine to machine**, encrypted (WebRTC). The
 database only introduces the two, which takes up to about a minute after

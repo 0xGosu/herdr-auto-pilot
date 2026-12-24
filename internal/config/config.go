@@ -1932,6 +1932,32 @@ func ChatRemoteError(cfg Config) error {
 	return nil
 }
 
+// ChatEgressNotice says what turning chat on sends off this machine with this
+// configuration, and how to send less; "" while chat stays local. It is shown
+// when chat or its database is configured: `chat.enabled` alone means a local
+// feature, and what it reaches depends on a setting made elsewhere.
+func ChatEgressNotice(cfg Config) string {
+	if !cfg.Chat.Enabled || ChatRemoteError(cfg) != nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("chat now also reaches your other machines that share this database and have chat on. This machine sends:\n" +
+		"  - its network addresses, to the shared database, so the others can connect to it\n")
+	if servers := cfg.Chat.StunURLs; len(servers) > 0 {
+		fmt.Fprintf(&b, "  - a request to %s, which sees its public address (local network only: hap config set chat.stun_urls none)\n",
+			strings.Join(servers, ", "))
+	}
+	if cfg.Chat.TurnReady() {
+		fmt.Fprintf(&b, "  - encrypted traffic through %s, when no direct connection works\n", cfg.Chat.TurnURL)
+	}
+	if hold := cfg.Chat.HoldFor(); hold > 0 {
+		fmt.Fprintf(&b, "  - a message a machine has not confirmed within a minute, as readable text, to the shared database for up to %d day(s) "+
+			"(never: hap config set chat.offline_hold_days 0)\n", int(hold/(24*time.Hour)))
+	}
+	b.WriteString("Turn it off with `hap config set chat.enabled false`.")
+	return b.String()
+}
+
 // PaletteOverrides are optional per-role color overrides for the TUI
 // palette. Values are terminal color strings lipgloss accepts ("205",
 // "#ff5faf"), or "" to inherit the selected theme. Settable with `hap config

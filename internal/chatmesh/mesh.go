@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -136,14 +137,25 @@ type try struct {
 	offering bool
 	accepted bool
 	since    time.Time
+	// Looking for the answer costs a round trip to the server each time, so the
+	// looks get rarer. The regular pull goes on by itself.
+	nextPull time.Time
+	pullGap  time.Duration
 	conn     ports.PeerConn // nil until described
 	cancel   context.CancelFunc
 }
 
 type link struct {
-	conn   ports.PeerConn
-	flight map[string]time.Time // sent and unconfirmed, by message id
+	conn     ports.PeerConn
+	flight   map[string]time.Time // sent and unconfirmed, by message id
+	since    time.Time
+	acked    bool // it confirmed something
+	received bool // something it sent was stored
 }
+
+// settled is how many times Ack a connection without traffic has to last before
+// it counts as having worked.
+const settled = 10
 
 // signal is what one machine writes for another in the shared database.
 type signal struct {
@@ -256,30 +268,24 @@ func (m *Mesh) work(ctx context.Context) error {
 		}
 		m.started = true
 	}
-	if err := m.takeHeld(ctx, now); err != nil {
-		return err
-	}
-	if err := m.readSignals(ctx, s, now); err != nil {
-		return err
-	}
+	// From here on one failure must not keep the rest from their turn: what is
+	// wrong with one machine's messages is no reason to stop serving another.
+	errs := []error{m.takeHeld(ctx), m.readSignals(ctx, s, now)}
 	for id, p := range m.peers {
 		m.connect(ctx, s, p, live[id], now)
-		if err := m.flush(ctx, p, now); err != nil {
-			return err
-		}
+		errs = append(errs, m.flush(ctx, p, now))
 		if s.Hold > 0 {
-			if err := m.hold(ctx, p, now); err != nil {
-				return err
-			}
+			errs = append(errs, m.hold(ctx, p, now))
 		}
 	}
 	if now.Sub(m.expired) >= m.opt.Timing.Expire {
-		if _, err := m.opt.Store.ExpireHeldChat(ctx, now.Add(-s.Hold)); err != nil {
-			return err
+		_, err := m.opt.Store.ExpireHeldChat(ctx, now.Add(-s.Hold))
+		if err == nil {
+			m.expired = now
 		}
-		m.expired = now
+		errs = append(errs, err)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // meet refreshes who is out there and queues new messages for all of them. It
@@ -358,8 +364,7 @@ func (m *Mesh) connect(ctx context.Context, s Settings, p *peer, live bool, now 
 	if p.link != nil {
 		for _, at := range p.link.flight {
 			if now.Sub(at) > m.opt.Timing.Ack {
-				slog.Info("chat: connection lost; the other machine stopped confirming", "machine", p.machine)
-				m.unlink(p)
+				m.lose(p, p.link.acked, "the other machine stopped confirming")
 				break
 			}
 		}
@@ -367,7 +372,9 @@ func (m *Mesh) connect(ctx context.Context, s Settings, p *peer, live bool, now 
 	if t := p.try; t != nil {
 		if now.Sub(t.since) > m.opt.Timing.Attempt {
 			m.fail(ctx, p, "no connection within "+m.opt.Timing.Attempt.String())
-		} else if t.offering && t.conn != nil && !t.accepted {
+		} else if t.offering && t.conn != nil && !t.accepted && !now.Before(t.nextPull) {
+			t.pullGap = max(2*t.pullGap, m.opt.Timing.Tick)
+			t.nextPull = now.Add(t.pullGap)
 			m.opt.PullSoon()
 		}
 		return
@@ -425,8 +432,7 @@ func (m *Mesh) serve(ctx context.Context, p *peer, t *try, conn ports.PeerConn) 
 		m.do(ctx, func() {
 			switch {
 			case p.link != nil && p.link.conn == conn:
-				slog.Info("chat: disconnected", "machine", p.machine)
-				m.unlink(p)
+				m.loseWorking(p, "it was closed")
 			case p.try == t:
 				m.fail(ctx, p, "the connection could not be opened")
 			}
@@ -446,7 +452,8 @@ func (m *Mesh) serve(ctx context.Context, p *peer, t *try, conn ports.PeerConn) 
 			return
 		}
 		m.unlink(p)
-		p.try, p.link, p.failures, p.err = nil, &link{conn: conn, flight: map[string]time.Time{}}, 0, ""
+		// failures stands until the connection proves itself (lose).
+		p.try, p.link, p.err = nil, &link{conn: conn, flight: map[string]time.Time{}, since: m.opt.Clock.Now()}, ""
 		m.clearSignal(ctx, p)
 		slog.Info("chat: connected", "machine", p.machine, "via", conn.Via())
 		m.Poke()
@@ -470,13 +477,13 @@ func (m *Mesh) receive(ctx context.Context, p *peer, conn ports.PeerConn, raw []
 	}
 	var f frame
 	if err := json.Unmarshal(raw, &f); err != nil {
-		slog.Warn("chat: unreadable data from another machine; closing the connection", "machine", p.machine, "error", err)
-		m.unlink(p)
+		m.lose(p, false, "it sent unreadable data: "+err.Error())
 		return
 	}
 	switch f.Type { // an unknown type is a newer build's; ignored
 	case "ack":
 		delete(p.link.flight, f.ID)
+		p.link.acked, p.failures = true, 0
 		if len(p.link.flight) == 0 {
 			m.Poke() // room for the next window
 		}
@@ -492,8 +499,9 @@ func (m *Mesh) receive(ctx context.Context, p *peer, conn ports.PeerConn, raw []
 			SentAt: time.UnixMilli(f.SentAt), Body: f.Body}, p.id, p.machine) != nil {
 			return // not confirmed, so it comes again
 		}
+		p.link.received = true
 		if err := conn.Send(frame{Type: "ack", ID: f.ID}.encode()); err != nil {
-			m.unlink(p)
+			m.loseWorking(p, err.Error())
 		}
 	}
 }
@@ -519,8 +527,9 @@ func (m *Mesh) store(ctx context.Context, msg domain.ChatMessage, node, machine 
 }
 
 // takeHeld stores the messages that waited for this machine in the shared
-// database, then removes them there.
-func (m *Mesh) takeHeld(ctx context.Context, now time.Time) error {
+// database, then removes them there. The store hands over only those from a
+// machine of the fleet that has chat on.
+func (m *Mesh) takeHeld(ctx context.Context) error {
 	msgs, err := m.opt.Store.HeldChat(ctx, batch)
 	if err != nil {
 		return err
@@ -555,7 +564,7 @@ func (m *Mesh) flush(ctx context.Context, p *peer, now time.Time) error {
 		}
 		f := frame{Type: "msg", ID: msg.ID, Channel: msg.Channel, Agent: msg.Agent, SentAt: msg.SentAt.UnixMilli(), Body: msg.Body}
 		if err := p.link.conn.Send(f.encode()); err != nil {
-			m.unlink(p)
+			m.loseWorking(p, err.Error())
 			return nil
 		}
 		p.link.flight[msg.ID] = now
@@ -584,10 +593,41 @@ func (m *Mesh) hold(ctx context.Context, p *peer, now time.Time) error {
 func (m *Mesh) fail(ctx context.Context, p *peer, why string) {
 	m.abandon(p)
 	m.clearSignal(ctx, p)
+	slog.Info("chat: could not connect to another machine", "machine", p.machine, "reason", why, "next_try_in", m.backOff(p, why))
+}
+
+// backOff schedules the next try, later after each failure in a row.
+func (m *Mesh) backOff(p *peer, why string) time.Duration {
 	wait := min(m.opt.Timing.Retry<<min(p.failures, 10), m.opt.Timing.RetryMax)
 	p.failures++
 	p.nextTry, p.err = m.opt.Clock.Now().Add(wait), why
-	slog.Info("chat: could not connect to another machine", "machine", p.machine, "reason", why, "next_try_in", wait)
+	return wait
+}
+
+// lose closes a connection that failed. One that worked is replaced at once.
+// One that opened and then never did its job counts as a failed try, or a
+// machine that cannot store messages would be connected to forever, a few
+// writes to the shared database each time.
+func (m *Mesh) lose(p *peer, worked bool, why string) {
+	if p.link == nil {
+		return
+	}
+	m.unlink(p)
+	if worked {
+		p.failures = 0
+	} else {
+		m.backOff(p, why)
+	}
+	slog.Info("chat: disconnected", "machine", p.machine, "reason", why, "next_try_in", p.nextTry.Sub(m.opt.Clock.Now()).Round(time.Second))
+}
+
+// loseWorking is lose for a fault that says nothing about the other machine:
+// the connection worked if it carried anything, or was simply quiet for long.
+func (m *Mesh) loseWorking(p *peer, why string) {
+	if l := p.link; l != nil {
+		quiet := len(l.flight) == 0 && m.opt.Clock.Now().Sub(l.since) > settled*m.opt.Timing.Ack
+		m.lose(p, l.acked || l.received || quiet, why)
+	}
 }
 
 func (m *Mesh) clearSignal(ctx context.Context, p *peer) {
@@ -607,8 +647,7 @@ func (m *Mesh) abandon(p *peer) {
 	}
 }
 
-// unlink closes the open connection, if any. The short pause before the next
-// try keeps a connection that dies as soon as it opens from looping.
+// unlink closes the open connection, if any. See lose for one that failed.
 func (m *Mesh) unlink(p *peer) {
 	if l := p.link; l != nil {
 		p.link = nil

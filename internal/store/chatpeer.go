@@ -10,6 +10,12 @@ import (
 
 var _ ports.ChatPeerStore = (*Store)(nil)
 
+// chat_signals and chat_held are letters between two nodes: node_id is the one
+// a row is FOR, from_node the one that wrote it. So a node writes and withdraws
+// its own under another's node_id, and the recipient deletes what it has taken,
+// which another node wrote. Each statement binds s.self to its own side
+// (chatPeerStatements in nodescope_test.go).
+
 // PutChatSignal replaces this node's one message to node `to`.
 func (s *Store) PutChatSignal(ctx context.Context, to, payload string, at time.Time) error {
 	_, err := s.db.ExecContext(ctx, `
@@ -58,11 +64,14 @@ func (s *Store) HoldChat(ctx context.Context, to string, m domain.ChatMessage, a
 	return err
 }
 
-// HeldChat returns messages held for this node, oldest first.
+// HeldChat returns messages held for this node, oldest first, by nodes that are
+// in the fleet and have chat on. A row from anyone else is passed over, and does
+// not count against limit; `hap nodes prune` clears it once its node is gone.
 func (s *Store) HeldChat(ctx context.Context, limit int) ([]domain.ChatMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, from_node, channel, agent, machine, sent_at, body FROM chat_held
-		WHERE node_id = ? ORDER BY sent_at, from_node, seq LIMIT ?`, s.self, limit)
+		WHERE node_id = ? AND from_node IN (SELECT node_id FROM nodes WHERE chat_enabled = 1)
+		ORDER BY sent_at, from_node, seq LIMIT ?`, s.self, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -40,6 +40,13 @@ func TestChatPeerRowsReachOnlyTheirNode(t *testing.T) {
 			Machine: "laptop", NodeID: "claimed", SentAt: at, Body: "hi " + id}, now))
 	}
 	must(a.HoldChat(ctx, b.NodeID(), domain.ChatMessage{ID: "z", Channel: "general"}, now)) // again: ignored
+	// A row counts only from a node of the fleet that has chat on.
+	for _, chat := range []bool{false, true} {
+		if got, err := b.HeldChat(ctx, 10); err != nil || len(got) != 0 {
+			t.Errorf("b reads %d message(s) of a node it cannot place, %v", len(got), err)
+		}
+		must(a.UpsertNode(ctx, domain.NodeInfo{LastSeen: now, ChatEnabled: chat}))
+	}
 	got, err := b.HeldChat(ctx, 10)
 	must(err)
 	want := domain.ChatMessage{ID: "z", Channel: "general", Agent: "crow", Machine: "laptop", NodeID: a.NodeID(), SentAt: at, Body: "hi z"}

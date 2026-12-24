@@ -2215,3 +2215,32 @@ func TestLLMEnvSummariesHideValues(t *testing.T) {
 		t.Errorf("summary leaked a value: %+v", got)
 	}
 }
+
+// Turning chat on reaches out only with a shared database, and then the notice
+// names everything that leaves the machine, and how to stop each.
+func TestChatEgressNoticeNamesWhatIsSent(t *testing.T) {
+	cfg := Default()
+	cfg.Chat.Enabled = true
+	if got := ChatEgressNotice(cfg); got != "" {
+		t.Errorf("a local database: %q", got)
+	}
+	cfg.Database.Engine, cfg.Database.LibSQLURL = "libsql", "libsql://hap.example.com"
+	got := ChatEgressNotice(cfg)
+	for _, want := range []string{"network addresses", DefaultChatStunURL, "chat.stun_urls none", "readable text", "7 day(s)",
+		"chat.offline_hold_days 0", "chat.enabled false"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing from:\n%s", want, got)
+		}
+	}
+	cfg.Chat.StunURLs, cfg.Chat.OfflineHoldDays = nil, 0
+	cfg.Chat.TurnURL, cfg.Chat.TurnUsername, cfg.Chat.TurnPassword = "turn:relay.example.com:3478", "someone", "hunter2"
+	got = ChatEgressNotice(cfg)
+	if strings.Contains(got, "public address") || strings.Contains(got, "readable text") || strings.Contains(got, "hunter2") ||
+		!strings.Contains(got, "turn:relay.example.com:3478") {
+		t.Errorf("STUN and holding off, a relay on:\n%s", got)
+	}
+	cfg.Chat.Enabled = false
+	if ChatEgressNotice(cfg) != "" {
+		t.Error("chat off still announces something")
+	}
+}

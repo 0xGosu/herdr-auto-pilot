@@ -1892,6 +1892,13 @@ func configCmd(ctx context.Context, app *frontend.App, out io.Writer, args []str
 				}
 			}
 		}
+		if key == "chat.enabled" || strings.HasPrefix(key, "database.") && key != "database.sync_paused" {
+			if cfg, err := app.Config(); err == nil {
+				if notice := config.ChatEgressNotice(cfg); notice != "" {
+					fmt.Fprintf(deprecationOut, "note: %s\n", notice)
+				}
+			}
+		}
 		PrintNextSteps(out, configHints())
 		return nil
 	case "set-threshold":

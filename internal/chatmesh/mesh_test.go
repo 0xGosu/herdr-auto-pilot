@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,11 +139,16 @@ type machine struct {
 	t     *testing.T
 	id    string
 	label string
+	path  string // the shared database
 	log   *chatlog.Log
 	st    *store.Store
 	net   *fakeNet
 	mesh  *Mesh
 	stop  func()
+
+	timing Timing
+	peers  ports.ChatPeerStore // what the mesh is given; st unless a test wraps it
+	pulls  atomic.Int32
 
 	mu       sync.Mutex
 	settings Settings
@@ -167,7 +173,7 @@ func newMachines(t *testing.T) (a, b *machine) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { st.Close() })
-		m := &machine{t: t, id: id, label: label, st: st, net: net, log: chatlog.InStateDir(t.TempDir()),
+		m := &machine{t: t, id: id, label: label, path: path, st: st, net: net, log: chatlog.InStateDir(t.TempDir()), timing: fast, peers: st,
 			settings: Settings{Enabled: true, Remote: true, Hold: time.Hour}}
 		t.Cleanup(func() { _ = m.log.Close() })
 		m.seen(true)
@@ -193,10 +199,10 @@ func (m *machine) set(change func(*Settings)) {
 func (m *machine) start() {
 	m.t.Helper()
 	m.seen(true)
-	m.mesh = New(Options{Self: m.id, Log: m.log, Store: m.st, Transport: m.net, Clock: ports.SystemClock{}, Timing: fast,
+	m.mesh = New(Options{Self: m.id, Log: m.log, Store: m.peers, Transport: m.net, Clock: ports.SystemClock{}, Timing: m.timing,
 		Settings: func() Settings { m.mu.Lock(); defer m.mu.Unlock(); return m.settings },
 		Arrived:  func() { m.mu.Lock(); defer m.mu.Unlock(); m.arrived++ },
-		PushNow:  func() {}, PullSoon: func() {}})
+		PushNow:  func() {}, PullSoon: func() { m.pulls.Add(1) }})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); m.mesh.Run(ctx) }()
@@ -390,6 +396,78 @@ func TestASilentConnectionIsReplaced(t *testing.T) {
 	eventually(t, "a new connection", func() bool { return a.net.openedCount() > 1 })
 	a.net.set(false, false)
 	eventually(t, "delivered", func() bool { return is(a, "into the void")() && b.waiting(nodeA) == 0 })
+}
+
+// A machine that connects and never confirms anything (its log is broken, say)
+// is tried less and less often: each try writes to the shared database.
+func TestAMachineThatNeverConfirmsIsTriedLessOften(t *testing.T) {
+	a, b := newMachines(t)
+	a.net.set(false, true)
+	a.timing.Ack, a.timing.Retry, a.timing.RetryMax = 50*time.Millisecond, 100*time.Millisecond, 10*time.Second
+	b.timing = a.timing
+	a.start()
+	b.start()
+	a.say("anyone?")
+	time.Sleep(2 * time.Second)
+	// 100, 200, 400, 800 ms between tries; without backing off, one every 80.
+	if n := a.net.openedCount(); n < 2 || n > 8 {
+		t.Errorf("connected %d times in 2s", n)
+	}
+	a.net.set(false, false)
+	eventually(t, "delivered once it works", is(b, "anyone?"))
+}
+
+func TestWaitingForAnAnswerPullsLessAndLess(t *testing.T) {
+	a, _ := newMachines(t) // b is up, and never answers
+	a.timing.Attempt, a.timing.Retry, a.timing.RetryMax = 600*time.Millisecond, time.Hour, time.Hour
+	a.start()
+	eventually(t, "giving up", func() bool { st := a.mesh.Status(); return len(st) == 1 && st[0].State == "retrying" })
+	if n := a.pulls.Load(); n < 1 || n > 8 { // at 0, 1, 3, 7, 15, 31 ticks; every tick would be 60
+		t.Errorf("pulled %d times in one try", n)
+	}
+}
+
+// failFor cannot hold a message for one machine.
+type failFor struct {
+	ports.ChatPeerStore
+	node    string
+	expired atomic.Int32
+}
+
+func (f *failFor) HoldChat(ctx context.Context, to string, m domain.ChatMessage, at time.Time) error {
+	if to == f.node {
+		return errors.New("no room")
+	}
+	return f.ChatPeerStore.HoldChat(ctx, to, m, at)
+}
+
+func (f *failFor) ExpireHeldChat(ctx context.Context, cutoff time.Time) (int64, error) {
+	f.expired.Add(1)
+	return f.ChatPeerStore.ExpireHeldChat(ctx, cutoff)
+}
+
+func TestOneMachinesFailureDoesNotStopTheRest(t *testing.T) {
+	a, b := newMachines(t)
+	const nodeC = "cccccccccccccccc"
+	c, err := store.OpenAs(a.path, nodeC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if err := c.UpsertNode(t.Context(), domain.NodeInfo{Label: "third", StartedAt: time.Now(), LastSeen: time.Now(), ChatEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	st := &failFor{ChatPeerStore: a.st, node: nodeB}
+	a.peers = st
+	a.net.set(true, false)
+	a.start()
+	a.say("to both")
+	eventually(t, "held for the third machine", func() bool { got, err := c.HeldChat(t.Context(), 10); return err == nil && len(got) == 1 })
+	before := st.expired.Load()
+	eventually(t, "old messages still cleared out", func() bool { return st.expired.Load() > before })
+	if b.held() != 0 {
+		t.Error("control: b's message was held after all")
+	}
 }
 
 func TestALostConnectionComesBack(t *testing.T) {

@@ -254,7 +254,14 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   names (never compare two machines' clocks). `chat_signals`' payload is ONE column because the replica merges
   per column. Bodies enter the shared store only as `chat_held` rows, and not at all with `offline_hold_days = 0`.
   Everything that arrives, on either path, goes through `domain.ChatFromPeer`; the sender's node is the
-  connection's or the row's `from_node`, never the message's claim.
+  connection's or the row's `from_node`, never the message's claim. That is as far as identity goes: the shared
+  database is the trust boundary (a writer of it can pose as any node), and `HeldChat` takes rows only from a
+  node with chat on. In `chat_signals` / `chat_held` `node_id` is the RECIPIENT, who deletes what it took — the
+  other cross-node delete beside `PruneOfflineNode`; guarded by `chatPeerStatements`, not by naming `node_id`.
+- What the mesh costs the shared database is bounded on purpose: a connection resets `failures` only once it
+  CONFIRMED something (`lose`), and looks for an answer get rarer (`nextPull`). One peer's error never ends the
+  pass (`work` joins them).
+- `config.ChatEgressNotice` lists everything chat sends off the machine; a new thing it sends goes there too.
 - `chatSettings` asks the PROCESS (`Options.FleetSync`) whether the database is shared, not the config: a new
   engine applies on restart. `chat.turn_*` is refused by `setChatTurn` without one (`config.ChatRemoteError`),
   but never by `Load` — a stored relay must not stop a switch back to sqlite.
