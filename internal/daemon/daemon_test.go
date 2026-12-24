@@ -1146,6 +1146,13 @@ func newHarnessCore(t *testing.T, cfgTOML string, wrap func(*fakeHerdr) ports.He
 	case <-time.After(max(testutil.Scale(time.Second), waitForFloor)):
 		t.Fatal("daemon did not finish starting up")
 	}
+	// The startup listings are published in the background: one still to land
+	// would take a test's own roster rows for agents that are gone.
+	waitFor(t, 5*time.Second, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return !d.rosterPassRunning
+	})
 
 	return &harness{
 		t: t, daemon: d, store: fs, raw: raw, herdr: fh, events: fe, llm: fl,

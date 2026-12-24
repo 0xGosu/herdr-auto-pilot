@@ -99,6 +99,9 @@ func knowledgeHarnessWith(t *testing.T, emb ports.EmbedderPort,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		// A refresh rebuilds in the background; one still reading the database
+		// would leave files behind in a directory being removed.
+		d.shutdownBackground()
 		if d.matcher != nil {
 			d.matcher.Close()
 		}

@@ -202,7 +202,18 @@ func (m *Model) handleChat(msg chatMsg) {
 		m.chat.loaded = true
 		m.chat.base = o.Head
 	}
+	// The cursor stays on its channel: one that sorts above it can appear at any
+	// moment, from another machine, and enter would open the wrong one.
+	selected := ""
+	if rows := m.visibleChatRows(); m.cursors[tabChat] < len(rows) {
+		selected = rows[m.cursors[tabChat]].Name
+	}
 	m.chat.rows, m.chat.recent, m.chat.head = o.Channels, o.Recent, o.Head
+	for i, r := range m.visibleChatRows() {
+		if r.Name == selected {
+			m.cursors[tabChat] = i
+		}
+	}
 	m.settleChatRows()
 	m.clampListViewport()
 }

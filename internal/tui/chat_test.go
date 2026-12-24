@@ -129,6 +129,16 @@ func TestChatTabListsChannelsAndWhatIsNew(t *testing.T) {
 	h.shows("\t", false)
 }
 
+func TestTheSelectedChannelStaysSelected(t *testing.T) {
+	h := newChatHerd(t, "general", "zoo").start()
+	h.post("builds", "sorts above")
+	h.poll()
+	h.open()
+	if got := h.m.detail.chat.channel; got != "general" {
+		t.Errorf("enter opened #%s, with #general selected", got)
+	}
+}
+
 func TestTurningChatOffLeavesNothingToOpen(t *testing.T) {
 	h := newChatHerd(t, "general").start()
 	h.post("general", "x")
