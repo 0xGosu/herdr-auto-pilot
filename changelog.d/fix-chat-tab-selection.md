@@ -1,0 +1,1 @@
+- Fixed the Chat tab of `hap tui` moving the selection to another channel when a new one appeared above it, so `enter` opened the wrong channel
