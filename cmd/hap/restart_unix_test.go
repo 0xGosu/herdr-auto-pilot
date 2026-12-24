@@ -18,6 +18,8 @@ import (
 	"github.com/0xGosu/herdr-auto-pilot/internal/daemonhealth"
 )
 
+func noProgress(daemonhealth.StartupProgress) {}
+
 // holdDaemonLock simulates a running daemon: content in the lock file plus a
 // flock on its own fd, which is what daemonlock.Info reads "running" from —
 // writing the file alone leaves the lock free and the daemon reads as gone.
@@ -60,7 +62,7 @@ func TestRestartReportsWhatItActuallyDid(t *testing.T) {
 		release := holdDaemonLock(t, paths, "4242\nv0.8.3\n/usr/local/bin/hap\n")
 		var out strings.Builder
 		started := 0
-		err := restartWith(paths, &out,
+		err := restartWith(t.Context(), paths, &out,
 			func(int) error { release(); return nil }, // a stopped daemon frees the lock
 			func() error { started++; return nil },
 			func(int, time.Time) (int, bool) { return 5150, true })
@@ -80,7 +82,7 @@ func TestRestartReportsWhatItActuallyDid(t *testing.T) {
 	t.Run("starts one when none was running", func(t *testing.T) {
 		paths := config.Paths{ConfigDir: t.TempDir(), StateDir: t.TempDir()}
 		var out strings.Builder
-		err := restartWith(paths, &out,
+		err := restartWith(t.Context(), paths, &out,
 			func(int) error { t.Fatal("nothing was running; stop must not be called"); return nil },
 			func() error { return nil },
 			func(int, time.Time) (int, bool) { return 5150, true })
@@ -99,7 +101,7 @@ func TestRestartReportsWhatItActuallyDid(t *testing.T) {
 		paths := config.Paths{ConfigDir: t.TempDir(), StateDir: t.TempDir()}
 		release := holdDaemonLock(t, paths, "4242\nv0.8.3\n/usr/local/bin/hap\n")
 		var out strings.Builder
-		err := restartWith(paths, &out,
+		err := restartWith(t.Context(), paths, &out,
 			func(int) error { release(); return nil },
 			func() error { return nil },
 			func(int, time.Time) (int, bool) { return 0, false })
@@ -139,7 +141,7 @@ func TestRestartDoesNotFeedTheCrashLoopBreaker(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := restartWith(paths, &out,
+	if err := restartWith(t.Context(), paths, &out,
 		func(int) error { return nil },
 		func() error { return nil },
 		func(int, time.Time) (int, bool) { return 5150, true }); err != nil {
@@ -194,7 +196,7 @@ func TestAwaitDaemonHealthOnlyBelievesTheSuccessor(t *testing.T) {
 		since := time.Now()
 		paths := beat(t, 1234, since.Add(-2*time.Second))
 		holdDaemonLock(t, paths, "1234\nv0.8.3\n/usr/local/bin/hap\n")
-		if pid, ok := awaitDaemonHealth(paths, 0, since, 300*time.Millisecond); ok {
+		if pid, ok := awaitDaemonHealth(t.Context(), paths, 0, since, 300*time.Millisecond, noProgress); ok {
 			t.Fatalf("a leftover heartbeat was read as the successor (pid %d)", pid)
 		}
 	})
@@ -203,7 +205,7 @@ func TestAwaitDaemonHealthOnlyBelievesTheSuccessor(t *testing.T) {
 		since := time.Now()
 		paths := beat(t, 4242, since.Add(time.Second))
 		holdDaemonLock(t, paths, "4242\nv0.8.3\n/usr/local/bin/hap\n")
-		if _, ok := awaitDaemonHealth(paths, 4242, since, 300*time.Millisecond); ok {
+		if _, ok := awaitDaemonHealth(t.Context(), paths, 4242, since, 300*time.Millisecond, noProgress); ok {
 			t.Fatal("the stopped daemon's own final beat was read as its successor")
 		}
 	})
@@ -215,7 +217,7 @@ func TestAwaitDaemonHealthOnlyBelievesTheSuccessor(t *testing.T) {
 		// stays on disk.
 		since := time.Now()
 		paths := beat(t, 5150, since.Add(time.Second))
-		if pid, ok := awaitDaemonHealth(paths, 0, since, 300*time.Millisecond); ok {
+		if pid, ok := awaitDaemonHealth(t.Context(), paths, 0, since, 300*time.Millisecond, noProgress); ok {
 			t.Fatalf("a dead daemon's last beat was read as healthy (pid %d)", pid)
 		}
 	})
@@ -224,7 +226,7 @@ func TestAwaitDaemonHealthOnlyBelievesTheSuccessor(t *testing.T) {
 		since := time.Now()
 		paths := beat(t, 5150, since.Add(time.Second))
 		holdDaemonLock(t, paths, "5150\nv0.8.3\n/usr/local/bin/hap\n")
-		pid, ok := awaitDaemonHealth(paths, 0, since, 2*time.Second)
+		pid, ok := awaitDaemonHealth(t.Context(), paths, 0, since, 2*time.Second, noProgress)
 		if !ok || pid != 5150 {
 			t.Fatalf("awaitDaemonHealth = (%d, %v), want the successor's pid — without this the refusals above prove nothing", pid, ok)
 		}

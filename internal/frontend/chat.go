@@ -61,6 +61,20 @@ func (a *App) chatMachine(cfg config.Config) string {
 	return domain.ChatMachine(cfg.Database.NodeLabel, host, a.Store.NodeID())
 }
 
+// agentMarkers are what the coding agents hap supports set for the commands they
+// run: Claude Code, codex and agy.
+var agentMarkers = []string{"CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_CI", "ANTIGRAVITY_CONVERSATION_ID"}
+
+// agentMarker names the one that is set, or "".
+func agentMarker() string {
+	for _, name := range agentMarkers {
+		if os.Getenv(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
 // ChatSelf works out who is running this command, from the pane it runs in.
 //
 // The pane id comes from herdr's own environment, never from an argument, so an
@@ -70,7 +84,10 @@ func (a *App) chatMachine(cfg config.Config) string {
 // operator's message from a plain shell with a dead agent's name. With no
 // fresh roster the name table is the only evidence there is; a pane neither
 // knows is REFUSED rather than called the operator, since an agent speaking as
-// the operator is the one mistake a reader would act on.
+// the operator is the one mistake a reader would act on. So is an agent in a
+// pane a fresh roster lists none for: it has just started, and the daemon has
+// yet to see it. An agent outside herdr has no name to wait for, and is the
+// operator on purpose.
 func (a *App) ChatSelf(ctx context.Context) (ChatSender, error) {
 	cfg, err := a.Config()
 	if err != nil {
@@ -114,6 +131,9 @@ func (a *App) chatSelf(ctx context.Context, cfg config.Config) (ChatSender, erro
 	case err != nil:
 		return ChatSender{}, err
 	case agentID == "":
+		if marker := agentMarker(); marker != "" {
+			return ChatSender{}, fmt.Errorf("a coding agent seems to run this (%s is set), but hap lists none in pane %s: an agent that has just started is listed within a minute, so try again then (see: hap agents); if you are the operator, this shell inherited %s, so unset it", marker, pane, marker)
+		}
 		return a.chatOperator(who) // a plain shell pane
 	}
 	name, err := a.Store.EnsureAgentName(ctx, agentID)

@@ -1065,6 +1065,10 @@ func status(ctx context.Context, app *frontend.App, out io.Writer, args []string
 	}
 	st, err := app.GetStatus(ctx, frontend.WithoutAgentStats())
 	if err != nil {
+		if h := app.AssessDaemonHealth(); h.StartingExplains(err) {
+			printStarting(out, h)
+			return ErrUnhealthy
+		}
 		return err
 	}
 	state := "running"
@@ -1293,6 +1297,26 @@ func status(ctx context.Context, app *frontend.App, out io.Writer, args []string
 		return ErrUnhealthy
 	}
 	return nil
+}
+
+// printStarting is the status of a daemon that is still opening the shared
+// database: nothing can be read from the store yet, only how far it is.
+func printStarting(out io.Writer, h frontend.DaemonHealth) {
+	fmt.Fprintf(out, "automation:          not yet — no agent is watched until hap has started\n")
+	since := ""
+	if h.StartupFor > 0 {
+		since = ", " + roundDuration(h.StartupFor) + " so far"
+	}
+	fmt.Fprintf(out, "daemon:              starting %s (pid %d%s)\n", daemonlock.VersionLabel(h.Version), h.PID, since)
+	fmt.Fprintf(out, "progress:            %s\n", h.Startup.Line())
+	if h.Hung {
+		fmt.Fprintf(out, "                     NOT RESPONDING: last reported %s ago — run `hap daemon --restart`\n", roundDuration(h.HeartbeatAge))
+	}
+	if h.FleetSyncLine != "" {
+		fmt.Fprintf(out, "fleet sync:          %s\n", h.FleetSyncLine)
+		fmt.Fprintf(out, "                     hap keeps trying; if this does not go away, check the [database] settings\n")
+	}
+	PrintNextSteps(out, []Hint{{Cmd: "hap status", Why: "see how far it is; it carries on in the background"}})
 }
 
 // roundDuration renders a heartbeat age compactly for status output ("45s",

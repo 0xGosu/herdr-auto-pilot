@@ -136,7 +136,9 @@ func buildCommands() {
 				"a restart discards.\n\n" +
 				"--restart does not report success on the fork alone: a [database] error exits AFTER the\n" +
 				"new daemon takes the lock, so it waits for a heartbeat from the process now holding that\n" +
-				"lock. Failing to see one it says so and EXITS NON-ZERO, so `hap daemon --restart && …`\n" +
+				"lock. A first start on a shared database copies all of it first: --restart prints the\n" +
+				"progress and waits for as long as there is any (Ctrl+C stops the waiting, not the daemon).\n" +
+				"Failing to see a healthy one it says so and EXITS NON-ZERO, so `hap daemon --restart && …`\n" +
 				"never proceeds on an unknown — run `hap status --stderr` then. It also does not count as a crash: an\n" +
 				"operator restarting repeatedly while getting a setting right would otherwise trip the\n" +
 				"crash-loop breaker, which auto-disables semantic matching. A breaker that has already\n" +
@@ -516,6 +518,27 @@ func buildCommands() {
 			Handler: func(ctx context.Context, app *frontend.App, out io.Writer, args []string) error {
 				return setAgentSnoozed(ctx, app, out, args, false)
 			},
+		},
+		{
+			Name:    "whoami",
+			Group:   groupOperate,
+			Summary: "say which agent runs this command, or that you are the human operator",
+			Usage:   []string{"hap whoami"},
+			Details: "For an AGENT to learn its own hap name: the one `hap agents` lists, the operator\n" +
+				"uses and other agents mention in chat, and the full name@machine that tells it from\n" +
+				"an agent on another machine. In a shell with no agent in it, it answers\n" +
+				"that you are the human operator. Either way it names the machine: database.node_label,\n" +
+				"or the hostname when that is not set.\n\n" +
+				"The answer comes from the herdr pane this command runs in, so what you type in an\n" +
+				"agent's own pane is answered as that agent, and an agent running outside herdr has no\n" +
+				"hap name and is answered as the operator. When hap cannot tell which agent a pane holds,\n" +
+				"or has yet to list the one that has just started there, it fails and says so.",
+			Examples: []string{"hap whoami"},
+			Next: []Hint{
+				{Cmd: "hap agents", Why: "every agent, by the same names"},
+				{Cmd: "hap rename <agent> <new-name>", Why: "give an agent another name"},
+			},
+			Handler: whoami,
 		},
 		{
 			Name:    "wait",

@@ -24,6 +24,10 @@ type DialConnector struct {
 	Path string
 	// Dial overrides the dialer (tests). nil dials the unix socket at Path.
 	Dial func(ctx context.Context) (net.Conn, error)
+	// Starting is asked when the socket cannot be reached: a non-empty answer
+	// says what the daemon is still doing before it serves (StartingError).
+	// Optional.
+	Starting func() string
 }
 
 // OpenRemote returns a *sql.DB served by the daemon at path.
@@ -114,6 +118,11 @@ func (d *DialConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		c, err = dialer.DialContext(ctx, "unix", d.Path)
 	}
 	if err != nil {
+		if d.Starting != nil {
+			if status := d.Starting(); status != "" {
+				return nil, &StartingError{Status: status}
+			}
+		}
 		return nil, fmt.Errorf("%w (%v)", ErrStoreUnavailable, err)
 	}
 	return &conn{b: &remoteSession{c: c, r: bufio.NewReaderSize(c, 64<<10), lastUsed: time.Now()}}, nil

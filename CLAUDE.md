@@ -211,6 +211,12 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - Schema DDL on a shared DB only under the lease (`turso.PrepareSharedSchema`); a definitive loss latches.
   **Test trap:** `schema_lease_test.go` skips without `tursodb` (and no CI job installs it); use the fake
   `SchemaSyncer` (`schema_lease_latch_test.go`).
+- Until its store is served a daemon on a shared engine is STARTING: `startupReporter` (cmd/hap) owns the health
+  record (`daemonhealth.Health.Startup`), and only the daemon's first own heartbeat clears it. Whoever waits for
+  "healthy" must see `Startup == nil` (`awaitDaemonHealth`); whoever hits the closed socket gets
+  `sqlbridge.StartingError`, never "start the daemon". Monitoring stays behind the seed on purpose. A seed reads the
+  clocks after every table. **Test trap:** a server next door hides round trips — count them
+  (`TestASeedOverAFarServerAsksLittleAndReportsItsProgress`).
 - `database.sync_paused` is read LIVE and gates server round trips only — shutdown push included, local
   checkpoint not; `checkFleetSyncWedged` refuses while paused; unpausing pushes.
 - A periodic write must be CONDITIONAL (each write arms the 2s turso push): `rosterRowUnchanged` MIRRORS

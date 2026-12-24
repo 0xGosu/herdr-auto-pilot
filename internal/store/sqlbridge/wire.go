@@ -171,6 +171,17 @@ func jsonString(s string) json.RawMessage {
 }
 
 // ErrStoreUnavailable is returned when the daemon's store socket cannot be
-// reached: under the turso engine every other hap process depends on it.
-var ErrStoreUnavailable = errors.New("the store is served by the hap daemon under database.engine = \"turso\" " +
+// reached: under a shared engine every other hap process depends on it.
+var ErrStoreUnavailable = errors.New("the store is served by the hap daemon when machines share a database, " +
 	"and the daemon is not reachable; start it with `hap daemon --ensure`")
+
+// StartingError is ErrStoreUnavailable while the daemon is on its way up:
+// nothing has to be started, only waited for.
+type StartingError struct{ Status string }
+
+func (e *StartingError) Error() string {
+	return "hap is still starting (" + e.Status + "); try again in a moment — `hap status` shows how far it is"
+}
+
+// Is makes it an ErrStoreUnavailable to callers that only ask that.
+func (e *StartingError) Is(target error) bool { return target == ErrStoreUnavailable }

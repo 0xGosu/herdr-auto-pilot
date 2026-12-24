@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"github.com/0xGosu/herdr-auto-pilot/internal/buildinfo"
 	"github.com/0xGosu/herdr-auto-pilot/internal/crashguard"
 	"github.com/0xGosu/herdr-auto-pilot/internal/daemonhealth"
+	"github.com/0xGosu/herdr-auto-pilot/internal/store/sqlbridge"
 )
 
 // maxStderrTailBytes bounds how much of the captured daemon stderr a front-end
@@ -77,6 +79,17 @@ type DaemonHealth struct {
 	// ChatLines describe `hap chat` between machines: who is connected, and what
 	// keeps it on this machine. Empty while chat is off.
 	ChatLines []string
+	// Startup is how far a daemon that is still opening a shared database has
+	// come, and StartupFor how long it has been at it: it is running, but
+	// watches nothing and serves no store yet. Its zero value stands for one
+	// that has not said (just started, on its way out, or an older build). Not a
+	// fault, so neither Severity nor Banner reads it: what goes wrong during a
+	// start is FleetSyncBootstrapping.
+	Startup    *daemonhealth.StartupProgress
+	StartupFor time.Duration
+	// FleetSyncUpload is the backlog of local changes on its way to the shared
+	// database, when it is large enough to take a while.
+	FleetSyncUpload *UploadProgress
 	// FleetSyncBootstrapping: the daemon is still waiting for Turso Cloud to
 	// hand over the initial database and has not started monitoring anything.
 	// It is a DIFFERENT state from a degraded sync and needs its own words:
@@ -148,6 +161,16 @@ type DaemonHealth struct {
 	StderrLog string
 }
 
+// StartingExplains reports that err is only the store not being served yet by a
+// daemon that is on its way up: progress to show rather than an error. Any other
+// error is its own, whatever the daemon is doing.
+func (h DaemonHealth) StartingExplains(err error) bool {
+	return h.Startup != nil && errors.Is(err, sqlbridge.ErrStoreUnavailable)
+}
+
+// UploadProgress is how many of Total local changes have been sent.
+type UploadProgress struct{ Sent, Total int64 }
+
 // AssessDaemonHealth reads the daemon's lock, heartbeat, and crash-loop state.
 func (a *App) AssessDaemonHealth() DaemonHealth {
 	var h DaemonHealth
@@ -170,7 +193,16 @@ func (a *App) AssessDaemonHealth() DaemonHealth {
 		// daemon's cleanup, so a dead predecessor's stale record can coexist
 		// with a fresh daemon holding the lock — attributing it would
 		// false-flag the new daemon during its startup window.
-		if rec, ok := daemonhealth.Read(a.StateDir); ok && rec.PID == h.PID {
+		if rec, ok := daemonhealth.Read(a.StateDir); !ok || rec.PID != h.PID {
+			h.Startup = &daemonhealth.StartupProgress{}
+		} else {
+			h.Startup = rec.Startup
+			if rec.Startup != nil {
+				h.StartupFor = max(0, now.Sub(rec.StartedAt))
+			}
+			if sent, total, ok := rec.FleetSync.Upload(); ok {
+				h.FleetSyncUpload = &UploadProgress{Sent: sent, Total: total}
+			}
 			h.HeartbeatAge = rec.Age(now)
 			h.Hung = rec.Stale(now)
 			if rec.Embedder == daemonhealth.EmbedderDegraded {

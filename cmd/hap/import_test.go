@@ -50,7 +50,7 @@ func startNode(t *testing.T, p config.Paths, during func(st *store.Store)) map[s
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := openLibSQL(ctx, p, cfg, nodeID, nil)
+	db, err := openLibSQL(ctx, p, cfg, nodeID, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func startNode(t *testing.T, p config.Paths, during func(st *store.Store)) map[s
 		t.Fatal(err)
 	}
 	defer st.Close()
-	seeded, err := prepareLibSQL(ctx, p, cfg, db, st, time.Now())
+	seeded, err := prepareLibSQL(ctx, cfg, db, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

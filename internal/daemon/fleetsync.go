@@ -59,6 +59,7 @@ type fleetSyncState struct {
 	lastError   string
 	lastErrorAt time.Time
 	pendingOps  int64
+	uploadTotal int64 // the most pending since it was last 0
 	revision    string
 	pulls       int
 	// consecutiveFailures counts failed operations in a row across BOTH
@@ -129,6 +130,7 @@ func (d *Daemon) fleetHealth() *daemonhealth.FleetSyncHealth {
 		LastPullAt:          s.lastPull,
 		LastPushAt:          s.lastPush,
 		PendingOps:          s.pendingOps,
+		UploadTotal:         s.uploadTotal,
 		Revision:            s.revision,
 		LastError:           s.lastError,
 		LastErrorAt:         s.lastErrorAt,
@@ -643,6 +645,10 @@ func (d *Daemon) fleetRefreshStats(sync ports.FleetSyncPort) ports.FleetSyncStat
 	}
 	d.fleet.mu.Lock()
 	d.fleet.pendingOps = st.PendingOps
+	d.fleet.uploadTotal = max(d.fleet.uploadTotal, st.PendingOps)
+	if st.PendingOps == 0 {
+		d.fleet.uploadTotal = 0
+	}
 	d.fleet.revision = st.Revision
 	d.fleet.mu.Unlock()
 	return st

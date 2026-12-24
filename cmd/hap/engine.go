@@ -9,9 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/0xGosu/herdr-auto-pilot/internal/buildinfo"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
-	"github.com/0xGosu/herdr-auto-pilot/internal/daemonhealth"
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
 	"github.com/0xGosu/herdr-auto-pilot/internal/store"
 	"github.com/0xGosu/herdr-auto-pilot/internal/store/libsql"
@@ -39,15 +37,15 @@ var (
 
 // openShared opens the daemon's handle on the configured shared engine.
 func openShared(ctx context.Context, paths config.Paths, cfg config.Config, nodeID string,
-	writes chan<- struct{}, startedAt time.Time) (sharedDB, store.Engine, error) {
+	writes chan<- struct{}, report *startupReporter) (sharedDB, store.Engine, error) {
 	if cfg.Database.IsLibSQL() {
-		db, err := openLibSQL(ctx, paths, cfg, nodeID, writes)
+		db, err := openLibSQL(ctx, paths, cfg, nodeID, writes, report.seed)
 		if err != nil {
 			return nil, "", err
 		}
 		return db, store.EngineLibSQL, nil
 	}
-	db, err := openTurso(ctx, paths, cfg, nodeID, writes, startedAt)
+	db, err := openTurso(ctx, paths, cfg, nodeID, writes, report)
 	if err != nil {
 		return nil, "", err
 	}
@@ -99,7 +97,8 @@ func openProxyStore(socketPath, stateDir, nodeID string, engine store.Engine) (*
 	}
 	// Ids come from the daemon — one sequence per node, no local fallback: an
 	// insert the daemon cannot give an id fails with the reason instead.
-	c := &sqlbridge.DialConnector{Path: socketPath}
+	c := &sqlbridge.DialConnector{Path: socketPath,
+		Starting: func() string { return startingStatus(config.Paths{StateDir: stateDir}) }}
 	return store.OpenDB(sqlbridge.OpenDB(c), store.Options{
 		NodeID:       nodeID,
 		Engine:       engine,
@@ -167,10 +166,10 @@ func mcpEngineIsShared(paths config.Paths, stateDir string) bool {
 // openTurso opens the daemon's sync database, retrying the FIRST bootstrap
 // until the remote answers. A node that has bootstrapped before opens its local
 // file whether or not the remote is reachable; a brand-new one has nothing to
-// open until Turso Cloud hands over the initial database, so it waits — writing
-// a heartbeat that says so, since `hap status` has nothing else to read yet.
+// open until Turso Cloud hands over the initial database, so it waits — and
+// report says so, since `hap status` has nothing else to read yet.
 func openTurso(ctx context.Context, paths config.Paths, cfg config.Config, nodeID string,
-	writes chan<- struct{}, startedAt time.Time) (*turso.DB, error) {
+	writes chan<- struct{}, report *startupReporter) (*turso.DB, error) {
 	opts := turso.Options{
 		Path:       paths.TursoDBPath(),
 		RemoteURL:  cfg.Database.TursoDatabaseURL,
@@ -183,14 +182,6 @@ func openTurso(ctx context.Context, paths config.Paths, cfg config.Config, nodeI
 			}
 		},
 	}
-	// The retry loop's own outage record. This wait is UNBOUNDED — a wrong URL
-	// or a rejected token loops here forever — and the daemon holds the lock
-	// throughout, so `hap status` reads "running" for a process that has not
-	// begun monitoring anything. Recording when the waiting started, and how
-	// many attempts it has cost, is what lets the front ends tell a cold start
-	// from an install that will never come up (frontend.DaemonHealth).
-	var firstFailure time.Time
-	attempts := 0
 	for {
 		tdb, err := turso.Open(ctx, opts)
 		if err == nil {
@@ -199,19 +190,8 @@ func openTurso(ctx context.Context, paths config.Paths, cfg config.Config, nodeI
 		if !errors.Is(err, turso.ErrBootstrap) {
 			return nil, err
 		}
-		now := time.Now()
-		if firstFailure.IsZero() {
-			firstFailure = now
-		}
-		attempts++
 		slog.Warn("turso: bootstrap from the remote failed; retrying", "error", err,
-			"in", cfg.Database.SyncInterval(), "waiting_for", now.Sub(firstFailure).Round(time.Second))
-		_ = daemonhealth.Write(paths.StateDir, daemonhealth.Health{
-			PID: os.Getpid(), Version: buildinfo.Version, StartedAt: startedAt, HeartbeatAt: now,
-			FleetSync: &daemonhealth.FleetSyncHealth{Engine: "turso", Bootstrapped: false,
-				LastError: err.Error(), LastErrorAt: now,
-				FirstFailureAt: firstFailure, ConsecutiveFailures: attempts},
-		})
+			"in", cfg.Database.SyncInterval(), "waiting_for", report.fail(err))
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -225,17 +205,18 @@ func openTurso(ctx context.Context, paths config.Paths, cfg config.Config, nodeI
 // brand-new replica) or by the first push or pull (one seeded before), so a
 // seeded node starts — and monitors — with the server unreachable.
 func openLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, nodeID string,
-	writes chan<- struct{}) (*libsqlreplica.DB, error) {
+	writes chan<- struct{}, progress func(libsqlreplica.SeedProgress)) (*libsqlreplica.DB, error) {
 	url := cfg.Database.LibSQLURL
 	if !libsql.ValidURL(url) {
 		return nil, fmt.Errorf("database.libsql_url %q is not a libsql URL (want libsql://, https:// or http://)", url)
 	}
 	path := paths.LibSQLDBPath()
 	return libsqlreplica.Open(ctx, libsqlreplica.Options{
-		Path:   path,
-		DSN:    store.SQLiteDSN(path),
-		NodeID: nodeID,
-		Remote: libsql.Options{URL: url, AuthToken: cfg.Database.LibSQLToken()},
+		Path:     path,
+		DSN:      store.SQLiteDSN(path),
+		NodeID:   nodeID,
+		Progress: progress,
+		Remote:   libsql.Options{URL: url, AuthToken: cfg.Database.LibSQLToken()},
 		OnWrite: func() {
 			select {
 			case writes <- struct{}{}:
@@ -264,20 +245,18 @@ func openLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, node
 // capture, and — for a replica never seeded — waits for the server to hand
 // over the fleet's rows. The wait is unbounded for the reason openTurso's is:
 // a node with none of the fleet's rules would act on nothing it has learned,
-// and the heartbeat is what tells `hap status` what it is waiting for.
+// and report is what tells the front ends what it is waiting for.
 //
 // seeded reports that the server handed its rows over in THIS call, so the
 // replica is current — which a replica seeded on an earlier start is not.
-func prepareLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, db *libsqlreplica.DB,
-	st *store.Store, startedAt time.Time) (seeded bool, err error) {
+func prepareLibSQL(ctx context.Context, cfg config.Config, db *libsqlreplica.DB,
+	st *store.Store, report *startupReporter) (seeded bool, err error) {
 	if err := st.Migrate(); err != nil {
 		return false, err
 	}
 	if err := db.Prepare(ctx); err != nil {
 		return false, err
 	}
-	var firstFailure time.Time
-	attempts := 0
 	for {
 		ok, err := db.Bootstrapped(ctx)
 		if err != nil {
@@ -291,19 +270,8 @@ func prepareLibSQL(ctx context.Context, paths config.Paths, cfg config.Config, d
 			slog.Info("libsql: seeded the local replica from the server", "path", db.Path())
 			return true, nil
 		}
-		now := time.Now()
-		if firstFailure.IsZero() {
-			firstFailure = now
-		}
-		attempts++
 		slog.Warn("libsql: seeding the local replica from the server failed; retrying", "error", err,
-			"in", cfg.Database.SyncInterval(), "waiting_for", now.Sub(firstFailure).Round(time.Second))
-		_ = daemonhealth.Write(paths.StateDir, daemonhealth.Health{
-			PID: os.Getpid(), Version: buildinfo.Version, StartedAt: startedAt, HeartbeatAt: now,
-			FleetSync: &daemonhealth.FleetSyncHealth{Engine: daemonhealth.EngineLibSQL, Bootstrapped: false,
-				LastError: err.Error(), LastErrorAt: now,
-				FirstFailureAt: firstFailure, ConsecutiveFailures: attempts},
-		})
+			"in", cfg.Database.SyncInterval(), "waiting_for", report.fail(err))
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()

@@ -13,6 +13,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
 
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
@@ -184,6 +186,41 @@ func TestEscalationColumnsAlignForUnclassifiableSituation(t *testing.T) {
 			t.Errorf("%s column starts at %d but value %q starts at %d\nheader: %q\nrow:    %q",
 				pair.heading, hi, pair.value, vi, header, row)
 		}
+	}
+}
+
+// TestEscalationsShowWhichMachineAnAgentIsOn: the machine is the end of
+// name@machine, so a column sized for a name alone cut off exactly that.
+func TestEscalationsShowWhichMachineAnAgentIsOn(t *testing.T) {
+	m := Model{width: 140, height: 30}
+	msg := refreshMsg{cfg: config.Default()}
+	msg.status.NodeID = "here"
+	msg.status.Nodes = []domain.NodeInfo{{ID: "here", Label: "desk"}, {ID: "there", Label: "laptop-01"}}
+	msg.status.FleetNames = map[domain.NodeAgent]string{{NodeID: "there", AgentID: "w1:p1"}: "patient-lemur"}
+	msg.escalations = []domain.AuditRecord{{ID: 7, NodeID: "there", AgentID: "w1:p1", AgentType: "claude",
+		SituationType: domain.SituationApproval, Status: "escalated", CreatedAt: time.Now(),
+		Rationale: strings.Repeat("long rationale ", 20), Suggestion: strings.Repeat("long suggestion ", 20)}}
+	upd, _ := m.Update(msg)
+	m = upd.(Model)
+	m.tab = tabEscalations
+	var header, row string
+	for line := range strings.Lines(m.View()) {
+		line = strings.TrimRight(line, "\n")
+		if strings.Contains(line, "RATIONALE") {
+			header = line
+		}
+		if strings.Contains(line, "patient-lemur@laptop-01") {
+			row = line
+		}
+	}
+	if row == "" {
+		t.Fatalf("the machine is cut off:\n%s", m.View())
+	}
+	if h, r := strings.Index(header, "RATIONALE"), strings.Index(row, "long rationale"); h != r {
+		t.Errorf("RATIONALE starts at %d but its text at %d", h, r)
+	}
+	if w := lipgloss.Width(row); w > 140 || !strings.Contains(row, "→ long suggestion") {
+		t.Errorf("the row is %d cells wide in 140, or lost its suggestion: %q", w, row)
 	}
 }
 

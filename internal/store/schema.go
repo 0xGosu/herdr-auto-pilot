@@ -837,40 +837,73 @@ func (s *Store) migrate(between func() error) error {
 // ones. Under the shared engine a node that finds the schema current issues no
 // DDL at all, and a node that does not waits for the schema lead (see
 // turso.PrepareSharedSchema) before issuing any.
+//
+// Under libsql the columns are read in ONE statement: the handle is the server
+// itself, and a round trip per column was a quarter of a minute of a first
+// start over a far one. The other engines keep plain PRAGMA table_info, the
+// form they are known to answer alike.
 func (s *Store) SchemaCurrent(ctx context.Context) (bool, error) {
-	for _, add := range columnAdds {
-		has, err := s.hasColumn(ctx, add.table, add.column)
-		if err != nil || !has {
+	has := s.hasColumn
+	if s.engine == EngineLibSQL {
+		cols, err := s.allColumns(ctx)
+		if err != nil {
 			return false, err
 		}
+		has = func(_ context.Context, table, column string) (bool, error) {
+			return cols[[2]string{table, column}], nil
+		}
+	}
+	for _, c := range requiredColumns() {
+		if ok, err := has(ctx, c[0], c[1]); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// requiredColumns lists the {table, column} pairs an up-to-date schema has.
+func requiredColumns() [][2]string {
+	var out [][2]string
+	for _, add := range columnAdds {
+		out = append(out, [2]string{add.table, add.column})
 	}
 	for _, table := range nodeOwnedIntegerPKTables {
-		has, err := s.hasColumn(ctx, table, "node_id")
-		if err != nil || !has {
-			return false, err
-		}
+		out = append(out, [2]string{table, "node_id"})
 	}
 	for _, r := range rebuilds {
-		has, err := s.hasColumn(ctx, r.table, "node_id")
-		if err != nil || !has {
-			return false, err
-		}
+		out = append(out, [2]string{r.table, "node_id"})
 	}
 	// Tables that exist only since the node-scoped schema. Every table the
 	// migration can CREATE must be listed here: under the shared engine an
 	// already-migrated fleet reads as current and issues no DDL at all, so a
 	// table missing from this list would never be created on any node that
-	// bootstrapped before it existed. (PRAGMA table_info on an absent table
-	// yields no rows, so hasColumn answers false for it.)
+	// bootstrapped before it existed. (An absent table has no columns, so it
+	// reads as missing.)
 	for _, table := range []string{"agent_roster_tombstones", "roster_meta", "nodes", "task_lists", "legacy_imports",
 		"chat_signals", "chat_held"} {
-		has, err := s.hasColumn(ctx, table, "node_id")
-		if err != nil || !has {
-			return false, err
-		}
+		out = append(out, [2]string{table, "node_id"})
 	}
 	// And the ones that are fleet-wide, so have no node_id to ask for.
-	return s.hasColumn(ctx, "chat_channels", "name")
+	return append(out, [2]string{"chat_channels", "name"})
+}
+
+// allColumns reads every table's columns, as {table, column} pairs.
+func (s *Store) allColumns(ctx context.Context) (map[[2]string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT m.name, c.name FROM sqlite_master m
+		JOIN pragma_table_info(m.name) c WHERE m.type = 'table'`)
+	if err != nil {
+		return nil, fmt.Errorf("inspect the schema: %w", err)
+	}
+	defer rows.Close()
+	out := map[[2]string]bool{}
+	for rows.Next() {
+		var table, column string
+		if err := rows.Scan(&table, &column); err != nil {
+			return nil, fmt.Errorf("inspect the schema: %w", err)
+		}
+		out[[2]string{table, column}] = true
+	}
+	return out, rows.Err()
 }
 
 // rebuildWithNodeID converts one legacy table to its node-keyed shape in a

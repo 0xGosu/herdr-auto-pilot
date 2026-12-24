@@ -165,8 +165,12 @@ func sameValue(a, b any) bool {
 // suppressed) and records the server's clocks for every key it applied, so
 // the replica knows which edits it now holds. A row blocked by an unpushed
 // local change on one of its UNIQUE values is left, clocks and all. It
-// returns how many rows changed.
-func applyMerges(ctx context.Context, tx *sql.Tx, acts []mergeAct, pending pendingFunc) (int, error) {
+// returns how many rows changed. progress, if any, is told of every row twice:
+// when it is written and when its clocks are.
+func applyMerges(ctx context.Context, tx *sql.Tx, acts []mergeAct, pending pendingFunc, progress func(rows int)) (int, error) {
+	if progress == nil {
+		progress = func(int) {}
+	}
 	n := 0
 	var upserts []pulledRow
 	for _, a := range acts {
@@ -184,8 +188,10 @@ func applyMerges(ctx context.Context, tx *sql.Tx, acts []mergeAct, pending pendi
 	if err != nil {
 		return n, err
 	}
+	progress(len(acts) - len(ready)) // nothing of theirs to write
 	written := map[string]bool{}
 	for _, r := range ready {
+		progress(1)
 		ok, err := applyRow(ctx, tx, r.t, r.cols, r.row, pending)
 		if err != nil {
 			return n, err
@@ -199,6 +205,7 @@ func applyMerges(ctx context.Context, tx *sql.Tx, acts []mergeAct, pending pendi
 		n++
 	}
 	for _, a := range acts {
+		progress(1)
 		if a.write != nil && !written[canonKey(a.t.name, a.key)] {
 			continue
 		}
@@ -543,7 +550,7 @@ func (d *DB) mergeBack(ctx context.Context, items []pushItem, srv []serverRow, f
 			}
 			acts = append(acts, a)
 		}
-		_, err := applyMerges(ctx, tx, acts, pending)
+		_, err := applyMerges(ctx, tx, acts, pending, nil)
 		return err
 	})
 }

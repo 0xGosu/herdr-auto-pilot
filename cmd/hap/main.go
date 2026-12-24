@@ -393,7 +393,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 	}
 	switch {
 	case restart:
-		return restartDaemon(paths, out)
+		return restartDaemon(ctx, paths, out)
 	case reload:
 		return reloadDaemon(ctx, paths, out)
 	case ensure:
@@ -470,13 +470,16 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 		if err := config.ValidateDatabase(bootCfg); err != nil {
 			return err
 		}
+		// Until the daemon's own first heartbeat the front ends show this start's progress.
+		report := newStartupReporter(paths, bootCfg.Database.Engine)
+		defer report.close()
 		var err error
 		if nodeID, err = store.LoadNodeID(paths.StateDir); err != nil {
 			return err
 		}
 		// Both shared engines keep a local replica with changes to push.
 		fleetWrites = make(chan struct{}, 1)
-		tdb, engine, err := openShared(ctx, paths, bootCfg, nodeID, fleetWrites, time.Now())
+		tdb, engine, err := openShared(ctx, paths, bootCfg, nodeID, fleetWrites, report)
 		if err != nil {
 			return fmt.Errorf("%s: %w", bootCfg.Database.Engine, err)
 		}
@@ -500,7 +503,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 			// The replica is a local file this daemon alone migrates; the
 			// SERVER's schema goes through the lease when the server is first
 			// reached (openLibSQL's PrepareServer).
-			if seededNow, err = prepareLibSQL(ctx, paths, bootCfg, rdb, st, time.Now()); err != nil {
+			if seededNow, err = prepareLibSQL(ctx, bootCfg, rdb, st, report); err != nil {
 				return fmt.Errorf("%s: prepare the local replica: %w", engine, err)
 			}
 		} else if err := turso.PrepareSharedSchema(ctx, tdb, st, time.Now); err != nil {
@@ -521,6 +524,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 				"never written to the shared store (its rows would otherwise stay filed under the old id)",
 				engine, label, other.ID, filepath.Join(paths.StateDir, store.NodeIDFile))
 		}
+		report.step(daemonhealth.StartupProgress{Step: daemonhealth.StartupImporting})
 		// Before anything is written or served: the import is decided on whether
 		// this node has a history in the shared store yet.
 		if isReplica {
@@ -538,6 +542,7 @@ func runDaemon(ctx context.Context, paths config.Paths, out io.Writer, args []st
 		srv := sqlbridge.Serve(ln, tdb.Executor(), sqlbridge.ServerOptions{NextID: ids.MustNext,
 			MaxClients: sqlbridge.DefaultMaxClients})
 		defer srv.Close()
+		report.release()
 		fleet = tdb
 	} else {
 		var err error
@@ -899,7 +904,7 @@ func spawnBlocked(paths config.Paths) (bool, string) {
 // whatever binary it came from, and start a fresh one — the answer to a
 // setting that a reload cannot reach, since [database] and [logging] are read
 // once, when a process opens its store.
-func restartDaemon(paths config.Paths, out io.Writer) error {
+func restartDaemon(ctx context.Context, paths config.Paths, out io.Writer) error {
 	if blocked, reason := spawnBlocked(paths); blocked {
 		return fmt.Errorf("refusing to start a daemon: the crash-loop breaker gave up (%s).\n"+
 			"It clears when the [embedding] section changes — `hap config set embedding.disabled true`\n"+
@@ -915,19 +920,22 @@ func restartDaemon(paths config.Paths, out io.Writer) error {
 	if deferred, err := deferToRegisteredInstall(self, "daemon", "--restart"); deferred {
 		return err
 	}
-	return restartWith(paths, out, daemonlock.Stop,
+	return restartWith(ctx, paths, out, daemonlock.Stop,
 		func() error { return spawnDaemon(paths, self, "daemon") },
 		func(stoppedPID int, since time.Time) (int, bool) {
-			return awaitDaemonHealth(paths, stoppedPID, since, restartConfirmWait)
+			return awaitDaemonHealth(ctx, paths, stoppedPID, since, restartConfirmWait, startupPrinter(out))
 		})
 }
 
-// restartConfirmWait bounds how long --restart waits for the daemon it started
-// to publish its first heartbeat. It is generous because the wait spans the
-// whole of daemon.New — under `engine = "turso"` that includes opening the sync
-// database and bootstrapping from Turso Cloud, which is seconds on a cold start
-// and is exactly the configuration this flag exists to switch into.
+// restartConfirmWait bounds how long --restart waits for a sign of the daemon it
+// started, and how long after a failed attempt to open its store.
 const restartConfirmWait = 20 * time.Second
+
+// startupStallFactor times the wait is what a start that has not failed gets
+// between two signs of progress. A first start on a shared database copies all
+// of it, and one request of that may take longer than restartConfirmWait
+// (libsql.DefaultTimeout is 30s; turso's first download reports nothing at all).
+const startupStallFactor = 3
 
 // restartWith is restartDaemon's body with its three side effects injected, so
 // a test can assert what it reports without forking a real daemon — or, for
@@ -941,7 +949,7 @@ const restartConfirmWait = 20 * time.Second
 // had just killed a working daemon to get there. Waiting for a heartbeat proves
 // the successor opened its store; failing to see one is reported as the unknown
 // it is, never as success.
-func restartWith(paths config.Paths, out io.Writer, stop func(pid int) error, start func() error, confirm func(stoppedPID int, since time.Time) (int, bool)) error {
+func restartWith(ctx context.Context, paths config.Paths, out io.Writer, stop func(pid int) error, start func() error, confirm func(stoppedPID int, since time.Time) (int, bool)) error {
 	forgetRestartBoots(paths)
 	// Taken before the stop, so it can only ever be EARLIER than the successor
 	// started — the outgoing daemon may beat once more inside this window, but
@@ -958,6 +966,16 @@ func restartWith(paths config.Paths, out io.Writer, stop func(pid int) error, st
 		fmt.Fprintln(out, "no daemon was running")
 	}
 	pid, ok := confirm(outcome.StoppedPID, since)
+	if !ok && ctx.Err() != nil {
+		fmt.Fprintln(out, "stopped waiting; the daemon carries on in the background (`hap status` shows how far it is)")
+		return cli.ErrUnhealthy
+	}
+	if status := startingStatus(paths); !ok && status != "" {
+		fmt.Fprintf(out, "started a replacement, and it is still starting (%s), but it is not getting any further.\n", status)
+		fmt.Fprintln(out, "It keeps trying in the background and watches no agent until it is done; `hap status`")
+		fmt.Fprintln(out, "shows how far it is. If the error does not go away, check the [database] settings.")
+		return cli.ErrUnhealthy
+	}
 	if !ok {
 		fmt.Fprintf(out, "started a replacement, but it has not reported healthy within %s.\n", restartConfirmWait)
 		fmt.Fprintln(out, "Run `hap status` (add --stderr if it died) — a [database] error exits after the")
@@ -995,17 +1013,62 @@ func restartWith(paths config.Paths, out io.Writer, stop func(pid int) error, st
 //     then died — inside this very poll — and the flock is the only evidence
 //     here that the kernel retracts when a process dies, rather than leaving
 //     behind on disk.
-func awaitDaemonHealth(paths config.Paths, stoppedPID int, since time.Time, timeout time.Duration) (int, bool) {
+//
+// A beat that still carries startup progress is the successor's but proves
+// nothing about its store yet. Each new one is passed to progress and starts a
+// longer wait (startupStallFactor) — but once an attempt has failed only getting
+// further than any before does, or a start that fails and retries forever would
+// be waited for forever.
+func awaitDaemonHealth(ctx context.Context, paths config.Paths, stoppedPID int, since time.Time, timeout time.Duration,
+	progress func(daemonhealth.StartupProgress)) (int, bool) {
 	deadline := time.Now().Add(timeout)
+	var last, furthest daemonhealth.StartupProgress
+	failed := false
 	for {
 		if h, ok := daemonhealth.Read(paths.StateDir); ok && h.PID > 0 && h.PID != stoppedPID &&
 			h.HeartbeatAt.After(since) && holdsTheLock(paths, h.PID) {
-			return h.PID, true
+			if h.Startup == nil {
+				return h.PID, true
+			}
+			if h.FleetSync != nil && !failed {
+				failed = true
+				deadline = time.Now().Add(timeout)
+			}
+			if *h.Startup != last {
+				last = *h.Startup
+				further := last.After(furthest)
+				if further {
+					furthest = last
+				}
+				switch {
+				case !failed, further && last.Step != daemonhealth.StartupConnecting:
+					deadline = time.Now().Add(startupStallFactor * timeout)
+				}
+				progress(last)
+			}
 		}
 		if time.Now().After(deadline) {
 			return 0, false
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// startupPrinter prints a start's progress as it is reported: a line per step,
+// and one per quarter of a step that counts rows.
+func startupPrinter(out io.Writer) func(daemonhealth.StartupProgress) {
+	step, quarter := daemonhealth.StartupStep(""), 0
+	return func(p daemonhealth.StartupProgress) {
+		percent, _ := p.Percent()
+		if p.Step == step && percent/25 <= quarter {
+			return
+		}
+		step, quarter = p.Step, percent/25
+		fmt.Fprintf(out, "starting: %s\n", p.Line())
 	}
 }
 

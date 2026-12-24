@@ -93,8 +93,30 @@ type Options struct {
 	// lease, as under libsql). Called once, the first time the server answers.
 	// nil skips it (tests whose server is already current).
 	PrepareServer func(ctx context.Context, remote *libsql.DB) error
+	// Progress is told how far a seed from the server is; nil = nobody asks. It
+	// is called from the seed's own goroutines, one call at a time, and for a
+	// re-seed at any later time too.
+	Progress func(SeedProgress)
 	// Now is the clock (tests). nil = time.Now.
 	Now func() time.Time
+}
+
+// SeedPhase is what a seed is doing.
+type SeedPhase string
+
+const (
+	// SeedConnecting: checking the server's schema and change log.
+	SeedConnecting SeedPhase = "connecting"
+	// SeedCopying: downloading the rows. Done and Total count them.
+	SeedCopying SeedPhase = "copying"
+	// SeedSaving: merging them into the local file. Done and Total count them.
+	SeedSaving SeedPhase = "saving"
+)
+
+// SeedProgress is one report. Total is 0 while it is not known.
+type SeedProgress struct {
+	Phase       SeedPhase
+	Done, Total int64
 }
 
 // localConnections is the local pool: the executor's sessions (the daemon's
@@ -114,6 +136,7 @@ type DB struct {
 	remoteOpts libsql.Options
 	prepare    func(ctx context.Context, remote *libsql.DB) error
 
+	progress   func(SeedProgress)
 	pushBudget time.Duration
 	backlog    atomic.Bool
 	carried    atomic.Bool
@@ -171,8 +194,11 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 	remote := opts.Remote
 	remote.OnWrite = nil
-	d := &DB{path: opts.Path, nodeID: opts.NodeID, now: now, raw: raw,
+	d := &DB{path: opts.Path, nodeID: opts.NodeID, now: now, raw: raw, progress: opts.Progress,
 		remoteOpts: remote, prepare: opts.PrepareServer, pushBudget: pushBudget}
+	if d.progress == nil {
+		d.progress = func(SeedProgress) {}
+	}
 	d.exec = sqlbridge.NewExecutor(raw, opts.OnWrite)
 	d.db = sqlbridge.OpenGated(d.exec, 2)
 	return d, nil
