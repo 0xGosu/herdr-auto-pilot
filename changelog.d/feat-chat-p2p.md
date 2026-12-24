@@ -1,9 +1,0 @@
-- Added `hap chat` between machines that share a remote database (`database.engine` libsql; turso is untried): messages
-  go straight from machine to machine, encrypted, and `hap status` shows who is connected
-- Added `chat.offline_hold_days` (default 7): a message for a machine that is away also waits in the shared
-  database that long; 0 keeps message text out of the database
-- Added a notice listing everything chat sends off the machine, shown when it starts to reach other machines
-- Changed `chat.enabled` on a shared database: a machine that already had chat on contacts your other machines
-  and a STUN server (Cloudflare's by default) after this update; `chat.stun_urls none` stops the latter
-- Added `chat.stun_urls` and `chat.turn_url`, `chat.turn_username`, `chat.turn_password` for machines behind NAT.
-  The relay settings are refused, with the steps to take, until a shared database is set up
