@@ -307,8 +307,8 @@ func buildApp(paths config.Paths) (*frontend.App, func(), error) {
 	// herd is paused (daemon.actionScreen), and it is named on the stream and
 	// on every escalation it settles. Resolved before anything is opened, so a
 	// mistyped value fails the command without touching the store.
-	author, err := domain.ResolveActor(os.Getenv(domain.ActorEnv),
-		daemon.CallerIsOrchestrator(paths.StateDir, os.Getenv("HERDR_PANE_ID")))
+	inOrchestratorPane := daemon.CallerIsOrchestrator(paths.StateDir, os.Getenv("HERDR_PANE_ID"))
+	author, err := domain.ResolveActor(os.Getenv(domain.ActorEnv), inOrchestratorPane)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -321,12 +321,13 @@ func buildApp(paths config.Paths) (*frontend.App, func(), error) {
 	events := streamlog.InStateDir(paths.StateDir)
 	chat := chatlog.InStateDir(paths.StateDir)
 	app := &frontend.App{
-		Store:       st,
-		Herdr:       herdr.NewCLI(),
-		ConfigPath:  paths.File(),
-		ControlPath: paths.ControlSocketPath(),
-		Author:      author,
-		StateDir:    paths.StateDir,
+		Store:              st,
+		Herdr:              herdr.NewCLI(),
+		ConfigPath:         paths.File(),
+		ControlPath:        paths.ControlSocketPath(),
+		Author:             author,
+		InOrchestratorPane: inOrchestratorPane,
+		StateDir:           paths.StateDir,
 		DaemonInfo: func() (bool, int, string) {
 			return daemonlock.Info(paths)
 		},

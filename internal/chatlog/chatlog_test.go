@@ -84,3 +84,22 @@ func TestPruneGoesByArrivalAndKeepsTheHead(t *testing.T) {
 		t.Errorf("head = %d, %v after a prune; a resuming reader compares against it", head, err)
 	}
 }
+
+// The bound that holds with no daemon to prune: a looping agent cannot fill the
+// disk, and a busy channel does not push out a quiet one.
+func TestAChannelKeepsOnlyItsNewestMessages(t *testing.T) {
+	ctx := context.Background()
+	l := InStateDir(t.TempDir())
+	defer l.Close()
+	l.maxPerChannel = 3
+	post(t, l, "quiet", "q")
+	for _, b := range []string{"a", "b", "c", "d", "e"} {
+		post(t, l, "busy", b)
+	}
+	if n, err := l.Counts(ctx); err != nil || n["busy"] != 3 || n["quiet"] != 1 {
+		t.Errorf("Counts = %v, %v", n, err)
+	}
+	if got, _ := l.Latest(ctx, "busy", 10); len(got) != 3 || got[0].Body != "c" {
+		t.Errorf("kept %q, want the newest three", bodies(got))
+	}
+}

@@ -43,6 +43,9 @@ type App struct {
 	ConfigPath  string
 	ControlPath string
 	Author      string
+	// InOrchestratorPane: this process runs in the pane the daemon recorded for
+	// its orchestrator. Author alone does not say so (HAP_ACTOR sets it too).
+	InOrchestratorPane bool
 	// InDaemon marks the App the DAEMON builds for itself (cmd/hap's fspApp,
 	// which full self-prompting calls back through). It is not an optimization
 	// and must be set on that App only.

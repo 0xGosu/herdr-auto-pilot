@@ -35,6 +35,10 @@ const FileName = "chat.db"
 // Retention is how long this machine keeps a message.
 const Retention = 7 * 24 * time.Hour
 
+// MaxPerChannel is how many messages a channel keeps; the oldest make room.
+// Unlike Retention it holds with no daemon running to sweep the log.
+const MaxPerChannel = 5000
+
 const schema = `
 CREATE TABLE IF NOT EXISTS messages (
 	seq     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,11 +59,14 @@ CREATE INDEX IF NOT EXISTS messages_stored ON messages(stored_at);
 `
 
 // Log is a lazily opened handle on the chat log (see localdb.File).
-type Log struct{ file *localdb.File }
+type Log struct {
+	file          *localdb.File
+	maxPerChannel int
+}
 
 // InStateDir returns a handle on the log in stateDir, opened on first use.
 func InStateDir(stateDir string) *Log {
-	return &Log{file: localdb.New(filepath.Join(stateDir, FileName), schema)}
+	return &Log{file: localdb.New(filepath.Join(stateDir, FileName), schema), maxPerChannel: MaxPerChannel}
 }
 
 // Path is the log's file path.
@@ -82,7 +89,12 @@ func (l *Log) Append(ctx context.Context, m domain.ChatMessage) (int64, error) {
 	if m.ID == "" {
 		return 0, errors.New("append chat message: no id")
 	}
-	res, err := db.ExecContext(ctx, `
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO messages (id, channel, agent, machine, node_id, sent_at, stored_at, body)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		m.ID, m.Channel, m.Agent, m.Machine, m.NodeID, m.SentAt.UnixMilli(), time.Now().UnixMilli(), m.Body)
@@ -92,7 +104,28 @@ func (l *Log) Append(ctx context.Context, m domain.ChatMessage) (int64, error) {
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return 0, err
 	}
-	return res.LastInsertId()
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE channel = ?1 AND seq <=
+		(SELECT seq FROM messages WHERE channel = ?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2)`, m.Channel, l.maxPerChannel); err != nil {
+		return 0, err
+	}
+	return seq, tx.Commit()
+}
+
+// SentSince counts the messages agent posted on node since the given time, by
+// this machine's clock.
+func (l *Log) SentSince(ctx context.Context, node, agent string, since time.Time) (int, error) {
+	db, err := l.file.DB()
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE stored_at > ? AND node_id = ? AND agent = ?`,
+		since.UnixMilli(), node, agent).Scan(&n)
+	return n, err
 }
 
 const columns = `seq, id, channel, agent, machine, node_id, sent_at, body`

@@ -76,8 +76,9 @@ func chatCommands() []Command {
 				"  <seq> <time UTC> #<channel> <agent>@<machine>: <body>\n\n" +
 				"A body's further lines are indented, so a line starting flush left is always a\n" +
 				"new message and never text inside one.\n\n" +
-				"`stream` prints the same, one message per line (a newline shows as \\n), until it\n" +
-				"is interrupted: point a watcher such as Claude's Monitor at it. Its first line is\n" +
+				"`stream` prints the same, one message per line (a newline shows as \\n, a\n" +
+				"backslash as \\\\), until it is interrupted: point a watcher such as Claude's\n" +
+				"Monitor at it. Its first line is\n" +
 				"`# hap chat channel stream #<channel> head=<seq>`. It starts at the newest\n" +
 				"message; --resume N replays what came after N first. An agent's own messages are\n" +
 				"left out, so posting never wakes the poster.\n\n" +

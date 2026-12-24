@@ -64,14 +64,16 @@ func TestCleanChatBody(t *testing.T) {
 		"\x1b]8;;http://e\x1b\\link": "link",
 		"a\x00b\x7fc\u009bd":         "abcd",
 		"abc\u202edef":               "abcdef",
-		"tab\tkept":                  "tab\tkept",
-		"bad\xffutf8":                "bad\uFFFDutf8",
+		"a\u200bb\u200dc\u2060d\ufeffe\u00adf\u115fg\ufe0fh\U000e0100i": "abcdefghi",
+		"ok\U000e0072\U000e006d": "ok", // tag characters spelling "rm"
+		"tab\tkept":              "tab\tkept",
+		"bad\xffutf8":            "bad\uFFFDutf8",
 	} {
 		if got, err := CleanChatBody(in); err != nil || got != want {
 			t.Errorf("CleanChatBody(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", " \n\t", "\x1b[2J", strings.Repeat("x", MaxChatBodyBytes+1)} {
+	for _, in := range []string{"", " \n\t", "\u200b\U000e0041", "\x1b[2J", strings.Repeat("x", MaxChatBodyBytes+1)} {
 		if _, err := CleanChatBody(in); err == nil {
 			t.Errorf("CleanChatBody(%.20q) was accepted", in)
 		}
@@ -89,5 +91,14 @@ func TestChatBodyCannotForgeAMessage(t *testing.T) {
 	}
 	if strings.Contains(m.Line(), "\n") {
 		t.Errorf("a stream line spans lines: %q", m.Line())
+	}
+	// Typed backslash-n is text, and must not look like the real thing.
+	real, typed := m, m
+	typed.Body = strings.ReplaceAll(m.Body, "\n", `\n`)
+	if real.Line() == typed.Line() || !strings.Contains(typed.Line(), `hi\\n8 `) {
+		t.Errorf("a typed \\n streams like a line break: %q", typed.Line())
+	}
+	if got := ChatLabel("lap\u200btop\U000e0041"); got != "laptop" {
+		t.Errorf("ChatLabel kept invisible characters: %q", got)
 	}
 }

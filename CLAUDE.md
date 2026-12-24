@@ -231,9 +231,12 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   copies every table there to the server. Only `chat_channels` is in the store — fleet-wide, no `node_id`, and
   listed by hand in `Store.SchemaCurrent` or an existing fleet never creates it.
 - A sender comes from `App.ChatSelf` (pane id → fresh roster), never from an argument; a pane nobody can vouch
-  for is refused, never signed `operator`.
+  for is refused, never signed `operator`. The orchestrator is `App.InOrchestratorPane`, never `App.Author`
+  (HAP_ACTOR sets that anywhere). The limit: a process that strips ALL of herdr's environment reads as the
+  operator — agents run as the same user, so this is identification, not a security boundary.
 - A body is untrusted: `domain.CleanChatBody` on every write AND arrival; `ChatMessage.Text` indents
-  continuation lines so a body cannot forge a message.
+  continuation lines, and `Line` escapes backslashes, so a body cannot forge a message. A rune that shows
+  nothing on a terminal is dropped (`unprintable`): a model would still read it.
 - Machine-local SQLite files open through `internal/localdb`.
 
 ### agy

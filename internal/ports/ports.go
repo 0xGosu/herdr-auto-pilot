@@ -316,6 +316,8 @@ type ChatLog interface {
 	Since(ctx context.Context, channel string, after int64, limit int) ([]domain.ChatMessage, error)
 	// Head is the highest sequence number ever assigned (0 for a fresh log).
 	Head(ctx context.Context) (int64, error)
+	// SentSince counts the messages agent posted on node since the given time.
+	SentSince(ctx context.Context, node, agent string, since time.Time) (int, error)
 	// Counts returns how many retained messages each channel has.
 	Counts(ctx context.Context) (map[string]int, error)
 	// Prune deletes messages stored before cutoff.

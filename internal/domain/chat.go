@@ -131,9 +131,18 @@ func ParseChatHeader(raw string) (ChatHeader, error) {
 // two-byte escape.
 var ansiSeq = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?|[ -~])")
 
+// unprintable reports a rune that acts on a terminal or shows nothing there.
+// The second kind matters as much: a model reads it, so it could carry text to
+// an agent that the operator looking at the same message never sees (tag
+// characters, zero-width spaces, variation selectors). An emoji joined by a
+// zero-width joiner shows as its parts instead, which loses nothing said.
+func unprintable(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+}
+
 // CleanChatBody makes a body safe to print on a terminal — no escape
-// sequences, no control or invisible formatting characters beyond newline and
-// tab — and refuses an empty or oversized one.
+// sequences, no control or invisible characters beyond newline and tab — and
+// refuses an empty or oversized one.
 //
 // It is applied when a message is written AND when one arrives from another
 // machine, whose build is not this one's to trust.
@@ -147,7 +156,7 @@ func CleanChatBody(raw string) (string, error) {
 			return r
 		case r == '\r' || r == '\u2028' || r == '\u2029':
 			return '\n'
-		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r):
+		case unprintable(r):
 			return -1
 		}
 		return r
@@ -166,7 +175,7 @@ func CleanChatBody(raw string) (string, error) {
 // ChatLabel cleans a machine label or sender name for printing on one line.
 func ChatLabel(raw string) string {
 	s := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == '\u2028' || r == '\u2029' {
+		if unprintable(r) || r == '\u2028' || r == '\u2029' {
 			return -1
 		}
 		return r
@@ -193,7 +202,10 @@ func (m ChatMessage) Text() string {
 }
 
 // Line renders the message on exactly one line, for a stream whose reader is
-// woken once per line. Newlines show as a literal \n.
+// woken once per line. A newline shows as \n and a backslash as \\, so a typed
+// \n cannot pass for a line break, nor what follows it for another message.
 func (m ChatMessage) Line() string {
-	return m.chatPrefix() + strings.ReplaceAll(m.Body, "\n", `\n`)
+	return m.chatPrefix() + chatLineEscaper.Replace(m.Body)
 }
+
+var chatLineEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`)

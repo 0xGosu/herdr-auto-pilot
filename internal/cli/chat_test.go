@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ func chatApp(t *testing.T) (*frontend.App, *store.Store) {
 	t.Cleanup(func() { log.Close() })
 	app.Chat = log
 	t.Setenv("HERDR_PANE_ID", "")
+	t.Setenv("HERDR_ENV", "")
 	runCLI(t, app, "config", "set", "chat.enabled", "true")
 	runCLI(t, app, "config", "set", "database.node_label", "laptop")
 	if err := st.PublishRoster(context.Background(), []domain.RosterAgent{{
@@ -136,6 +138,52 @@ func TestChatRefusesAnUnidentifiablePane(t *testing.T) {
 	if out := runCLI(t, app, "chat", "message", "send", "to:#general", "hi"); !strings.Contains(out, "as otter@laptop") {
 		t.Errorf("a named agent on a stale roster was signed as: %q", out)
 	}
+}
+
+// The orchestrator's is the voice other agents follow. HAP_ACTOR sets Author in
+// any pane; only the pane the daemon recorded may sign with it.
+func TestOnlyTheOrchestratorsPanePostsAsTheOrchestrator(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	send := []string{"message", "send", "to:#general", "hi"}
+
+	app.Author = domain.OrchestratorAuthor // what HAP_ACTOR=orchestrator does
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	if out := runCLI(t, app, "chat", send...); !strings.Contains(out, "as otter@laptop") {
+		t.Errorf("an agent claiming to be the orchestrator was signed as: %q", out)
+	}
+	for _, pane := range []string{"", "w1:p7"} {
+		t.Setenv("HERDR_PANE_ID", pane)
+		wantRefusal(t, app, "HAP_ACTOR", send...)
+	}
+
+	app.InOrchestratorPane = true
+	t.Setenv("HERDR_PANE_ID", "w1:p9") // not in the roster, on purpose
+	if out := runCLI(t, app, "chat", send...); !strings.Contains(out, "as "+domain.OrchestratorAgentName+"@laptop") {
+		t.Errorf("the orchestrator was signed as: %q", out)
+	}
+}
+
+// `env -u HERDR_PANE_ID` in an agent's pane is not the operator's terminal.
+func TestDroppingThePaneIDDoesNotMakeAnAgentTheOperator(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	t.Setenv("HERDR_ENV", "1")
+	wantRefusal(t, app, "without HERDR_PANE_ID", "message", "send", "to:#general", "hi")
+}
+
+func TestASenderInALoopIsStopped(t *testing.T) {
+	app, st := chatApp(t)
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	for i := range 30 {
+		if _, err := app.Chat.Append(context.Background(), domain.ChatMessage{ID: fmt.Sprint(i), Channel: "general",
+			Agent: "otter", Machine: "laptop", NodeID: st.NodeID(), SentAt: time.Now(), Body: "again"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCLI(t, app, "chat", "message", "send", "to:#general", "somebody else may")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	wantRefusal(t, app, "in the last minute", "message", "send", "to:#general", "again")
 }
 
 func TestChatStreamResumesAndSkipsTheReadersOwnMessages(t *testing.T) {

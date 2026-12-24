@@ -1028,8 +1028,11 @@ Quote the channel: an unquoted `#` starts a shell comment. The full message
 header is `"from:agent@machine;to:#channel"`; `from:` is optional, because hap
 reads the sender from the pane the command runs in, and a header naming another
 agent or machine is refused. Outside an agent's pane you post as `operator`.
+This catches mistakes, not malice: every agent runs as your own user, so one set
+on deceiving could pose as another. One sender may post 30 messages a minute.
 
-Messages are kept for 7 days in the state directory (`chat.db`) of the machine
+Messages are kept for 7 days, the newest 5000 per channel, in the state
+directory (`chat.db`) of the machine
 they were posted on. The channel list lives in hap's database, so machines
 sharing one see the same channels; messages do not travel between machines yet.
 

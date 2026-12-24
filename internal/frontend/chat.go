@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
 	"github.com/0xGosu/herdr-auto-pilot/internal/config"
@@ -16,6 +17,10 @@ import (
 // ErrChatDisabled is what every chat operation answers until the operator turns
 // chat on.
 var ErrChatDisabled = errors.New("chat is off on this machine: turn it on with `hap config set chat.enabled true`")
+
+// maxChatPerMinute bounds one sender: an agent posting in a loop fills every
+// reader's context. The log has its own bound (chatlog.MaxPerChannel).
+const maxChatPerMinute = 30
 
 // ChatSender is who a chat command acts as.
 type ChatSender struct {
@@ -82,13 +87,21 @@ func (a *App) chatSelf(ctx context.Context, cfg config.Config) (ChatSender, erro
 	who := ChatSender{Name: domain.ChatOperator, Machine: a.chatMachine(cfg)}
 	pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID"))
 	// The orchestrator is filtered out of the roster on purpose, so it is
-	// recognized by the author this process already resolved.
-	if a.Author == domain.OrchestratorAuthor {
+	// recognized by the pane the daemon recorded for it. NOT by a.Author: any
+	// process can take that author with HAP_ACTOR, which elsewhere only costs
+	// it trust, and here would lend it the voice other agents follow.
+	if a.InOrchestratorPane {
 		who.AgentID, who.Name = pane, domain.OrchestratorAgentName
 		return who, nil
 	}
 	if pane == "" {
-		return who, nil
+		// herdr sets both in every pane, so one without the other is an agent's
+		// shell that dropped its pane id, not the operator's own terminal. A
+		// process that drops both cannot be told from the operator.
+		if os.Getenv("HERDR_ENV") != "" {
+			return ChatSender{}, errors.New("this runs inside herdr without HERDR_PANE_ID, so there is no telling which agent it is: keep the pane's own environment")
+		}
+		return a.chatOperator(who)
 	}
 	agentID, err := a.liveRosterAgentID(ctx, pane)
 	switch {
@@ -105,13 +118,23 @@ func (a *App) chatSelf(ctx context.Context, cfg config.Config) (ChatSender, erro
 	case err != nil:
 		return ChatSender{}, err
 	case agentID == "":
-		return who, nil // a plain shell pane: the operator
+		return a.chatOperator(who) // a plain shell pane
 	}
 	name, err := a.Store.EnsureAgentName(ctx, agentID)
 	if err != nil {
 		return ChatSender{}, err
 	}
 	who.AgentID, who.Name = agentID, name
+	return who, nil
+}
+
+// chatOperator signs as the operator, unless the process says it is an
+// orchestrator: that is an agent, and nothing vouches for which.
+func (a *App) chatOperator(who ChatSender) (ChatSender, error) {
+	if a.Author == domain.OrchestratorAuthor {
+		return ChatSender{}, fmt.Errorf("%s=%s does not say which agent this is: only the pane hap started its orchestrator in posts as %s",
+			domain.ActorEnv, a.Author, domain.OrchestratorAgentName)
+	}
 	return who, nil
 }
 
@@ -216,6 +239,13 @@ func (a *App) ChatSend(ctx context.Context, header, body string) (domain.ChatMes
 	m := domain.ChatMessage{
 		ID: chatlog.NewID(), Channel: h.Channel, Agent: who.Name, Machine: who.Machine,
 		NodeID: a.Store.NodeID(), SentAt: a.now(), Body: body,
+	}
+	sent, err := a.Chat.SentSince(ctx, m.NodeID, m.Agent, time.Now().Add(-time.Minute))
+	if err != nil {
+		return m, err
+	}
+	if sent >= maxChatPerMinute {
+		return m, fmt.Errorf("not sent: %s posted %d messages in the last minute, the most allowed — wait, then say it in one message", who.Name, sent)
 	}
 	m.Seq, err = a.Chat.Append(ctx, m)
 	return m, err
