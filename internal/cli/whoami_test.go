@@ -7,21 +7,10 @@ import (
 	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
-	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
 )
 
-// whoamiApp is chatApp outside any coding agent: these tests are run by them too.
-func whoamiApp(t *testing.T) *frontend.App {
-	t.Helper()
-	app, _ := chatApp(t)
-	for _, marker := range []string{"CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_CI", "ANTIGRAVITY_CONVERSATION_ID"} {
-		t.Setenv(marker, "")
-	}
-	return app
-}
-
 func TestWhoami(t *testing.T) {
-	app := whoamiApp(t)
+	app, _ := chatApp(t)
 	runCLI(t, app, "config", "set", "chat.enabled", "false") // who you are does not depend on chat
 	expect := func(want string) {
 		t.Helper()
@@ -51,29 +40,21 @@ func TestWhoami(t *testing.T) {
 // An agent told that it is the human operator would act on it, so whoever
 // cannot be identified is told that instead.
 func TestWhoamiDoesNotGuess(t *testing.T) {
-	app := whoamiApp(t)
+	app, _ := chatApp(t)
 	refused := func(want string) {
 		t.Helper()
 		if out, err := tryCLI(app, "whoami"); err == nil || !strings.Contains(err.Error(), want) || out != "" {
 			t.Errorf("whoami = %q, %v; want an error with %q", out, err, want)
 		}
 	}
-	// A fresh roster that does not list it: an agent the daemon has yet to see.
-	for _, marker := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
-		t.Run(marker, func(t *testing.T) {
-			t.Setenv(marker, "1")
-			for _, pane := range []string{"", "w1:p7"} {
-				t.Setenv("HERDR_PANE_ID", pane)
-				refused(marker)
-			}
-			t.Setenv("HERDR_PANE_ID", "w1:p1")
-			if out := runCLI(t, app, "whoami"); !strings.Contains(out, "otter@laptop") {
-				t.Errorf("an agent hap knows: %q", out)
-			}
-		})
+	t.Setenv("CLAUDECODE", "1")
+	if out := runCLI(t, app, "whoami"); !strings.Contains(out, "human operator") {
+		t.Errorf("an agent outside herdr: %q", out)
 	}
 	t.Setenv("HERDR_ENV", "1")
 	refused("without HERDR_PANE_ID")
+	t.Setenv("HERDR_PANE_ID", "w1:p7") // a fresh roster that does not list it
+	refused("CLAUDECODE")
 	t.Setenv("HERDR_PANE_ID", "w1:p9")
 	app.Clock = func() time.Time { return time.Now().Add(time.Hour) } // the roster is stale
 	refused("cannot tell which agent")

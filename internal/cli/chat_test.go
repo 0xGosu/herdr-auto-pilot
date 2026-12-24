@@ -27,6 +27,9 @@ func chatApp(t *testing.T) (*frontend.App, *store.Store) {
 	app.Chat = log
 	t.Setenv("HERDR_PANE_ID", "")
 	t.Setenv("HERDR_ENV", "")
+	for _, marker := range []string{"CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_CI", "ANTIGRAVITY_CONVERSATION_ID"} {
+		t.Setenv(marker, "") // coding agents run these tests too
+	}
 	runCLI(t, app, "config", "set", "chat.enabled", "true")
 	runCLI(t, app, "config", "set", "database.node_label", "laptop")
 	if err := st.PublishRoster(context.Background(), []domain.RosterAgent{{
@@ -138,6 +141,34 @@ func TestChatRefusesAnUnidentifiablePane(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
 	if out := runCLI(t, app, "chat", "message", "send", "to:#general", "hi"); !strings.Contains(out, "as otter@laptop") {
 		t.Errorf("a named agent on a stale roster was signed as: %q", out)
+	}
+}
+
+// An agent that has just started is missing from a fresh roster, exactly like a
+// plain shell. Outside herdr there is no roster to wait for, and it may post as
+// the operator.
+func TestChatDoesNotSignAnUnlistedAgentAsTheOperator(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	for _, marker := range []string{"CLAUDECODE", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			send := []string{"message", "send", "to:#general", "hi"}
+			if out := runCLI(t, app, "chat", send...); !strings.Contains(out, "as operator@laptop") {
+				t.Errorf("an agent outside herdr was signed as: %q", out)
+			}
+			t.Setenv("HERDR_ENV", "1")
+			t.Setenv("HERDR_PANE_ID", "w1:p7")
+			wantRefusal(t, app, marker, send...)
+			wantRefusal(t, app, marker, "channel", "stream", "#general")
+			if out := runCLI(t, app, "chat", "channel", "read", "#general"); !strings.Contains(out, "hi") {
+				t.Errorf("reading needs no name, yet: %q", out)
+			}
+			t.Setenv("HERDR_PANE_ID", "w1:p1")
+			if out := runCLI(t, app, "chat", send...); !strings.Contains(out, "as otter@laptop") {
+				t.Errorf("a listed agent was signed as: %q", out)
+			}
+		})
 	}
 }
 

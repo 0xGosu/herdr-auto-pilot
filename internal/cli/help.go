@@ -530,9 +530,9 @@ func buildCommands() {
 				"that you are the human operator. Either way it names the machine: database.node_label,\n" +
 				"or the hostname when that is not set.\n\n" +
 				"The answer comes from the herdr pane this command runs in, so what you type in an\n" +
-				"agent's own pane is answered as that agent. When a coding agent runs it and hap does not\n" +
-				"know that agent (it has only just started, or it runs outside herdr), or hap cannot tell\n" +
-				"which agent a pane holds, it fails and says so rather than call it the operator.",
+				"agent's own pane is answered as that agent, and an agent running outside herdr has no\n" +
+				"hap name and is answered as the operator. When hap cannot tell which agent a pane holds,\n" +
+				"or has yet to list the one that has just started there, it fails and says so.",
 			Examples: []string{"hap whoami"},
 			Next: []Hint{
 				{Cmd: "hap agents", Why: "every agent, by the same names"},
