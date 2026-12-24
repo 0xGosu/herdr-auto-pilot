@@ -585,7 +585,9 @@ func TestAutoSendIdleEscalatedAgentStillGetsItsNextTask(t *testing.T) {
 	h.daemon.autoSendIdleTasks(context.Background(), agents)
 	waitFor(t, 5*time.Second, func() bool { return auditFor(t, h, "agent-as14d", "escalated") })
 	waitFor(t, 5*time.Second, func() bool {
-		return strings.Contains(readTasks(t, taskFile), "- [ ] first")
+		// The claim is dropped last; a sweep that still finds it skips the agent.
+		_, claimed := h.daemon.autoTaskClaimFor("agent-as14d")
+		return !claimed && strings.Contains(readTasks(t, taskFile), "- [ ] first")
 	})
 
 	h.herdr.setFailSend(false)
@@ -620,6 +622,10 @@ func TestAutoSendIdleBacksOffRedrivingAnAgentThatNeverSends(t *testing.T) {
 	}
 	h.daemon.autoSendIdleTasks(ctx, agents)
 	quietFor(t, h, 300*time.Millisecond)
+	waitFor(t, 5*time.Second, func() bool {
+		_, claimed := h.daemon.autoTaskClaimFor("agent-as6z")
+		return !claimed
+	})
 
 	// It is a delay, not a bench: once the interval elapses the poll drives it
 	// again, and a working send is picked up.

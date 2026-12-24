@@ -224,6 +224,11 @@ type Daemon struct {
 	// agyHandoutSettle is initialized from agyHandoutSettleDelay. Tests in this
 	// package shorten it for the same reason.
 	agyHandoutSettle time.Duration
+	// started is closed once Run's startup passes are over and it is about to
+	// serve events. The control socket comes up well before that, so a test that
+	// took the socket for "ready" had its agent handled twice: by the startup
+	// reconcile and by its own event.
+	started chan struct{}
 
 	// exePath is the binary this daemon started from, resolved once at Run
 	// before anything can replace it, and never written again — so the
@@ -939,6 +944,7 @@ func New(opt Options) (*Daemon, error) {
 		agyHandoutSettle:          agyHandoutSettleDelay,
 		transitions:               make(chan domain.AgentTransition, 256),
 		nudges:                    make(chan control.Kind, 16),
+		started:                   make(chan struct{}),
 		llmResults:                make(chan llmOutcome, 16),
 		actionReviewResults:       make(chan actionReviewOutcome, 16),
 		rerankResults:             make(chan rerankOutcome, 16),
@@ -1742,6 +1748,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer rosterTick.Stop()
 
 	slog.Info("daemon running", "version", buildinfo.Version)
+	close(d.started)
 	for {
 		select {
 		case <-ctx.Done():

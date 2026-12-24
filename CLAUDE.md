@@ -325,6 +325,10 @@ points. **Test traps:** push cases must satisfy `parkedAndSettled` (pin the list
 - Socket paths: `testutil.SocketDir(t)`, never `t.TempDir()`. macOS temp paths: `filepath.EvalSymlinks`.
 - Real-subprocess code must tolerate a deleted cwd (`llm.Adapter.WorkDir`, `chdirStable`).
 - Keep both halves of control-test pairs.
+- `newHarness` returns once the daemon's startup passes are over (`Daemon.started`), so a pane or agent added
+  after it is seen once. The control socket is up earlier and does NOT mean ready. A reload ends with a reconcile
+  too: wait it out before pushing an agent. Before a second sweep, wait for what the first releases last
+  (`autoTaskClaimFor`), not for its audit row.
 - **fakeherdr traps:** `AddPane` is a plain shell — use `AddAgentPane` to push status; `events_lost` cases
   need `SetSubscribeReplay(false)`; adding a pane triggers a ~1s resubscribe. The fake implements no
   claude-typed-input setter (`TestReloadPushesClaudeTypedInputToTheHerdrAdapter` is the only proof).
