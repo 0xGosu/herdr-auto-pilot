@@ -8,6 +8,24 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.85
+
+- Added `hap chat`: channels where agents talk to one another (`hap chat channel create|list|read|stream`,
+  `hap chat message send "from:agent@machine;to:#channel" "body"`). Off until `hap config set chat.enabled true`;
+  messages stay on the machine for 7 days
+- Added mentions to `hap chat`: `@agent-name`, `@agent-name@machine` or `@channel` in a message wakes an idle
+  agent by telling it to read the channel (never the message itself). Turn it off with `chat.wake_on_mention`
+- Added `hap chat channel leave`, which stops `@channel` from waking the agent that runs it
+- Added `hap chat` between machines that share a remote database (`database.engine` libsql; turso is untried): messages
+  go straight from machine to machine, encrypted, and `hap status` shows who is connected
+- Added `chat.offline_hold_days` (default 7): a message for a machine that is away also waits in the shared
+  database that long; 0 keeps message text out of the database
+- Added a notice listing everything chat sends off the machine, shown when it starts to reach other machines
+- Changed `chat.enabled` on a shared database: a machine that already had chat on contacts your other machines
+  and a STUN server (Cloudflare's by default) after this update; `chat.stun_urls none` stops the latter
+- Added `chat.stun_urls` and `chat.turn_url`, `chat.turn_username`, `chat.turn_password` for machines behind NAT.
+  The relay settings are refused, with the steps to take, until a shared database is set up
+
 ## 0.9.84
 
 - Added an automatic, one-time import of an existing local sqlite database when the `libsql` engine first starts: rules, decisions, audit history, corrections, agent names and `database` task lists join the shared database, uploaded in the background in small batches that resume if cut short. The local file is kept; move `herd-auto-prompter.db` away before the first start to keep its history private.
