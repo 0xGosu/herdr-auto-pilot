@@ -511,6 +511,44 @@ func TestALostConnectionComesBack(t *testing.T) {
 	eventually(t, "delivered after a restart", is(b, "after the cut", "while b restarts"))
 }
 
+type stoppedClock struct{ now time.Time }
+
+func (c stoppedClock) Now() time.Time { return c.now }
+
+// A relay that expires its channels after four minutes ends every quiet
+// connection at about 4m35s. That must be replaced at once, each time: counted
+// as failed tries, the pauses grow to ten minutes. The production timing is
+// used on purpose.
+func TestAQuietConnectionThatLastedIsReplacedAtOnce(t *testing.T) {
+	timing := Timing{}.withDefaults()
+	const before = 3 // failed tries in a row, before this connection opened
+	for name, tc := range map[string]struct {
+		lasted   time.Duration
+		inFlight bool
+		failures int
+		wait     time.Duration
+	}{
+		"a relay's four minutes": {lasted: 4*time.Minute + 35*time.Second, failures: 0, wait: timing.Retry / 6},
+		"gone almost at once":    {lasted: time.Minute, failures: before + 1, wait: timing.Retry << before},
+		"never confirmed":        {lasted: 4*time.Minute + 35*time.Second, inFlight: true, failures: before + 1, wait: timing.Retry << before},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			m := New(Options{Self: nodeA, Clock: stoppedClock{now}})
+			net := &fakeNet{}
+			p := &peer{id: nodeB, machine: "server", failures: before,
+				link: &link{conn: net.conn(), flight: map[string]time.Time{}, since: now.Add(-tc.lasted)}}
+			if tc.inFlight {
+				p.link.flight["m1"] = now
+			}
+			m.loseWorking(p, "it was closed")
+			if p.link != nil || p.failures != tc.failures || p.nextTry.Sub(now) != tc.wait {
+				t.Errorf("failures %d, next try in %s; want %d and %s", p.failures, p.nextTry.Sub(now), tc.failures, tc.wait)
+			}
+		})
+	}
+}
+
 func TestPausingOrTurningOffDisconnects(t *testing.T) {
 	for name, change := range map[string]func(*Settings, bool){
 		"sync_paused":  func(s *Settings, off bool) { s.Paused = off },

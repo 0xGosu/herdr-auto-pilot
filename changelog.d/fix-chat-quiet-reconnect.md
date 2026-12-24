@@ -1,0 +1,1 @@
+- Fixed `hap chat` staying disconnected for up to 10 minutes at a time behind a TURN relay that cuts quiet connections after about four minutes: hap now reconnects within seconds. Update every machine in the chat, since only one side of each pair starts the connection
