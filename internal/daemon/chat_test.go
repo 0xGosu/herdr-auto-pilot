@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -505,6 +506,62 @@ func TestTheOrchestratorIsWokenPastWhatNeverLifts(t *testing.T) {
 	}
 	h.say("crow", "@orchestrator@laptop")
 	h.wantWakes("an adopted, snoozed, rate-paused orchestrator", 1)
+}
+
+// Nothing else ends a loop: the other side may have no prompt limit, and the
+// orchestrator's own never restarts, so it is not asked.
+func TestAMentionLoopWakesTheOrchestratorOnlySoOften(t *testing.T) {
+	h := newOrchestratorChat(t, chatCfg+orchestratorOn)
+	for range 25 { // 50 minutes of it
+		h.say("crow", "@orchestrator@laptop noted")
+		h.clock.step(chatWakeCooldown)
+	}
+	h.wantWakes("a loop within one hour", chatOrchestratorHourly)
+	if pending, err := h.log.PendingWakes(t.Context()); err != nil || !slices.ContainsFunc(pending, func(w domain.ChatWake) bool {
+		return w.AgentID == domain.OrchestratorAgentName
+	}) {
+		t.Fatalf("the mentions over the cap were dropped: %v, %v", pending, err)
+	}
+	h.clock.step(11 * time.Minute) // the first wake is over an hour old
+	h.look()
+	h.wantWakes("all that waited, in one wake", chatOrchestratorHourly+1)
+	h.clock.step(2 * time.Hour)
+	h.look()
+	h.wantWakes("nothing is left over", chatOrchestratorHourly+1)
+}
+
+// A mention made to the operator's own "orchestrator" while it was busy must
+// survive hap adopting that session, and then its session being replaced.
+func TestAdoptingTheOrchestratorKeepsAWaitingMention(t *testing.T) {
+	h := newChatHarness(t, chatCfg+orchestratorOn)
+	if err := h.raw.AssignAgentName(t.Context(), "p1", domain.OrchestratorAgentName); err != nil {
+		t.Fatal(err)
+	}
+	h.status("working", "idle")
+	h.say("crow", "@orchestrator@laptop who owns the schema?")
+	h.wantWakes("while it is busy", 0)
+	h.identify(domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-p1", Briefed: true})
+	h.look() // still busy
+	h.wantWakes("adopted, still busy", 0)
+	h.identify(domain.OrchestratorIdentity{PaneID: "p2", TerminalID: "t-p2", Briefed: true})
+	h.look()
+	h.wantWakes("once its session is free", 1)
+	h.wantWokenPane("p2")
+	h.clock.step(time.Hour)
+	h.look()
+	h.wantWakes("only once", 1)
+}
+
+// A mention of the pane's previous tenant is not the orchestrator's.
+func TestTheOrchestratorTakesOverNoOtherAgentsMention(t *testing.T) {
+	h := newChatHarness(t, chatCfg+orchestratorOn)
+	h.status("working", "idle")
+	h.say("crow", "@otter are you there?")
+	h.herdr.setAgents([]domain.AgentTransition{
+		{AgentID: "p1", PaneID: "p1", TerminalID: "t-next", AgentType: "claude", Status: "idle"}})
+	h.identify(domain.OrchestratorIdentity{PaneID: "p1", TerminalID: "t-next", Briefed: true})
+	h.look()
+	h.wantWakes("another terminal's mention", 0)
 }
 
 // hap replaces the orchestrator's session, so a mention must outlive the one it

@@ -157,8 +157,12 @@ type link struct {
 }
 
 // settled is how many times Ack a connection without traffic has to last before
-// it counts as having worked.
-const settled = 10
+// it counts as having worked: two minutes. It has to stay well under four. Some
+// TURN servers (free.expressturn.com) expire a channel after 240 seconds, while
+// Pion renews one only every five minutes and has no setting for it, so a
+// connection through such a server ends at about 4m35s, every time. Counted as failures, those ends would push
+// the next try out to RetryMax.
+const settled = 4
 
 // signal is what one machine writes for another in the shared database.
 type signal struct {

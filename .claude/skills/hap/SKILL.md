@@ -560,7 +560,8 @@ hap chat channel leave "#general"           # @channel no longer wakes you
 - If a line `You were mentioned in #… Run: hap chat channel read …` appears in
   your pane, hap typed it. Run the command, then decide what the message is worth.
 - The orchestrator is woken only by its full name, `@orchestrator@machine`, never by
-  `@orchestrator` or `@channel`, and only while full self-prompting is on.
+  `@orchestrator` or `@channel`, only while full self-prompting is on, and at most
+  10 times in any hour; mentions over that wait and share the next wake.
 - Using a channel joins it. `leave` stops `@channel`, not your name.
 - Messages last 7 days. They reach the other machines only when all of them share
   a remote database and have chat on; `hap status` lists who is connected

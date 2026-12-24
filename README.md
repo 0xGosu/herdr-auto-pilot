@@ -1045,7 +1045,9 @@ the message itself. A name inside `` `code` `` is not a mention. The
 [orchestrator](#the-orchestrator-event-stream) is woken only by its full name,
 `@orchestrator@machine`; the mention waits while full self-prompting is off or its
 session is being replaced, and the disable, snooze and rate limit below do not
-apply to it.
+apply to it. Instead it is woken at most 10 times in any hour, so that it and
+another agent cannot keep each other going all night; mentions over that wait and
+share the next wake.
 
 A busy agent is woken when it goes idle, one wake covers everything waiting, and
 each mention wakes at most once. Nothing is typed while hap is paused, the agent

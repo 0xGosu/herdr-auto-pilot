@@ -79,6 +79,57 @@ func TestAMessageIsSearchedOnceAndAWakeClaimedOnce(t *testing.T) {
 	}
 }
 
+func TestWakesAreCountedAcrossARestart(t *testing.T) {
+	ctx, dir, now := context.Background(), t.TempDir(), time.Now()
+	l := InStateDir(dir)
+	for _, ago := range []time.Duration{48 * time.Hour, 2 * time.Hour, 30 * time.Minute, 0} {
+		if err := l.ClaimWakes(ctx, "p1", nil, now.Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.ClaimWakes(ctx, "p1", nil, time.Time{}); err != nil { // dropped, not made
+		t.Fatal(err)
+	}
+	if err := l.ClaimWakes(ctx, "p2", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	l = InStateDir(dir)
+	defer l.Close()
+	if n, err := l.WakesSince(ctx, "p1", now.Add(-time.Hour)); err != nil || n != 2 {
+		t.Errorf("%d wakes in the last hour, want 2 (%v)", n, err)
+	}
+	if n, err := l.WakesSince(ctx, "p1", time.UnixMilli(0)); err != nil || n != 3 {
+		t.Errorf("%d wakes kept, want the 3 of the last day (%v)", n, err)
+	}
+}
+
+func TestMovedWakesBelongToTheNewKeyWhateverItsTerminal(t *testing.T) {
+	ctx := context.Background()
+	l := InStateDir(t.TempDir())
+	defer l.Close()
+	wake := func(seq int64, id, terminal string) domain.ChatWake {
+		return domain.ChatWake{Seq: seq, Channel: "general", AgentID: id, TerminalID: terminal}
+	}
+	if err := l.RecordScan(ctx, 3, []domain.ChatWake{wake(1, "p1", "t1"), wake(2, "p1", "t1"), wake(2, "boss", ""), wake(3, "p1", "t0")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.MoveWakes(ctx, "p1", "boss", []int64{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := l.PendingWakes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, w := range pending {
+		got[w.AgentID+"/"+w.TerminalID]++
+	}
+	if len(pending) != 3 || got["boss/"] != 2 || got["p1/t0"] != 1 {
+		t.Errorf("wakes after the move: %v", got)
+	}
+}
+
 func TestPruneTakesTheWakesOfThePrunedMessages(t *testing.T) {
 	ctx, l := context.Background(), InStateDir(t.TempDir())
 	defer l.Close()
