@@ -8,6 +8,10 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.89
+
+- Fixed the Chat tab of `hap tui` moving the selection to another channel when a new one appeared above it, so `enter` opened the wrong channel
+
 ## 0.9.88
 
 - Added waking the orchestrator from `hap chat`: a message that names it in full, `@orchestrator@machine`, makes it read the channel and answer (while full self-prompting is on; plain `@orchestrator` and `@channel` do not wake it)
