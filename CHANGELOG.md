@@ -8,6 +8,11 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.88
+
+- Added waking the orchestrator from `hap chat`: a message that names it in full, `@orchestrator@machine`, makes it read the channel and answer (while full self-prompting is on; plain `@orchestrator` and `@channel` do not wake it)
+- Taught the orchestrator to use `hap chat`: while chat is on, it gives agents that share a repository or a goal a channel to coordinate in
+
 ## 0.9.87
 
 - Changed the Audit tab of `hap tui`: its AGENT column is as wide as the Escalations tab's, so it shows which machine an agent is on (in full from 124 columns)
