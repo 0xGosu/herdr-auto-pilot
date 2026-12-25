@@ -158,9 +158,9 @@ type link struct {
 
 // settled is how many times Ack a connection without traffic has to last before
 // it counts as having worked: two minutes. It has to stay well under four. Some
-// TURN servers (free.expressturn.com) expire a channel after 240 seconds, while
-// Pion renews one only every five minutes and has no setting for it, so a
-// connection through such a server ends at about 4m35s, every time. Counted as failures, those ends would push
+// TURN servers cut a connection after about 4m35s, every time, when the machine
+// that uses them runs hap 0.9.90 or older or reaches them over turns: (see
+// noChannels in the webrtc package). Counted as failures, those ends would push
 // the next try out to RetryMax.
 const settled = 4
 

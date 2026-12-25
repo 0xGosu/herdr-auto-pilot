@@ -279,6 +279,9 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
 - What the mesh costs the shared database is bounded on purpose: a connection resets `failures` only once it
   CONFIRMED something (`lose`), and looks for an answer get rarer (`nextPull`). One peer's error never ends the
   pass (`work` joins them).
+- No TURN channels (`noChannels` in webrtc.go): some relays expire one before Pion renews it, which cut every relayed
+  connection at 4m35s. The side that owns the relay address needs the fix. **Test trap:** a relay that keeps channels
+  for the standard ten minutes hides it; `HAP_TEST_TURN_HOLD=6m` with `TestLiveServers` shows it on a real one.
 - `config.ChatEgressNotice` lists everything chat sends off the machine; a new thing it sends goes there too.
 - `chatSettings` asks the PROCESS (`Options.FleetSync`) whether the database is shared, not the config: a new
   engine applies on restart. `chat.turn_*` is refused by `setChatTurn` without one (`config.ChatRemoteError`),

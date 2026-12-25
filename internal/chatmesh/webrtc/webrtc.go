@@ -13,13 +13,17 @@ package webrtc
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/logging"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/ports"
@@ -60,8 +64,69 @@ type conn struct {
 	lost *time.Timer
 }
 
+// noChannels is the system's network, except that no TURN channel is ever set
+// up through it. A channel only saves the relay some bytes per packet, and Pion
+// uses Send indications until it has one. But some servers
+// (free.expressturn.com) forget a channel after 240 seconds, while Pion renews
+// one only after five minutes and has no setting for that: everything sent in
+// between was lost, which cut every relayed connection after about 4m35s.
+// What Send indications need, a permission, Pion renews every two minutes.
+//
+// This covers turn: over UDP and TCP. Inside turns: the requests are encrypted
+// before they get here, and pass.
+type noChannels struct{ transport.Net }
+
+func (n noChannels) ListenPacket(network, address string) (net.PacketConn, error) {
+	c, err := n.Net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return packetSocket{c}, nil
+}
+
+func (n noChannels) DialTCP(network string, local, remote *net.TCPAddr) (transport.TCPConn, error) {
+	c, err := n.Net.DialTCP(network, local, remote)
+	if err != nil {
+		return nil, err
+	}
+	return streamSocket{c}, nil
+}
+
+type packetSocket struct{ net.PacketConn }
+
+func (s packetSocket) WriteTo(p []byte, to net.Addr) (int, error) {
+	if isChannelBind(p) {
+		return 0, errNoChannels
+	}
+	return s.PacketConn.WriteTo(p, to)
+}
+
+type streamSocket struct{ transport.TCPConn }
+
+func (s streamSocket) Write(p []byte) (int, error) { // Pion writes one whole message at a time
+	if isChannelBind(p) {
+		return 0, errNoChannels
+	}
+	return s.TCPConn.Write(p)
+}
+
+// errNoChannels fails the request without an answer from the server, which Pion
+// takes as "not yet". An error answer could make it close the whole allocation.
+var errNoChannels = errors.New("TURN channels are not used")
+
+// isChannelBind reports whether p is a TURN ChannelBind request (RFC 8656): its
+// type, then after the length the cookie every STUN message carries.
+func isChannelBind(p []byte) bool {
+	return len(p) >= 20 && binary.BigEndian.Uint16(p) == 0x0009 && binary.BigEndian.Uint32(p[4:]) == 0x2112A442
+}
+
 func (t *Transport) open(s ports.PeerServers) (*conn, error) {
+	sockets, err := stdnet.NewNet() // each time: it remembers the interfaces it found
+	if err != nil {
+		return nil, err
+	}
 	var se webrtc.SettingEngine
+	se.SetNet(noChannels{sockets})
 	// The answer comes back through a database that is polled, so a side may
 	// wait a minute or more for the other to start: far longer than Pion's
 	// defaults allow.
