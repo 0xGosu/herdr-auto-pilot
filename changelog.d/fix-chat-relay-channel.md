@@ -1,0 +1,1 @@
+- Fixed chat between machines dropping every 4m35s through some TURN relays (free.expressturn.com among them), which delayed messages sent just before each reconnect; update every machine that has a `chat.turn_url`

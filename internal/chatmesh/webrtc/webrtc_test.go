@@ -64,29 +64,64 @@ func TestADirectConnection(t *testing.T) {
 	wait(t, "the other side notices", b.Closed())
 }
 
-func TestARelayedConnection(t *testing.T) {
+// relayServer runs a TURN server on this machine, over UDP and TCP, that
+// forgets a channel after channelLifetime (zero: the standard ten minutes).
+func relayServer(t *testing.T, channelLifetime time.Duration) ports.PeerServers {
+	t.Helper()
 	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	l, err := net.Listen("tcp4", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &turn.RelayAddressGeneratorStatic{RelayAddress: net.ParseIP("127.0.0.1"), Address: "127.0.0.1"}
 	quiet := &logging.DefaultLoggerFactory{DefaultLogLevel: logging.LogLevelDisabled}
-	srv, err := turn.NewServer(turn.ServerConfig{Realm: "hap", LoggerFactory: quiet,
+	srv, err := turn.NewServer(turn.ServerConfig{Realm: "hap", LoggerFactory: quiet, ChannelBindTimeout: channelLifetime,
 		AuthHandler: func(ra *turn.RequestAttributes) (string, []byte, bool) {
 			return ra.Username, turn.GenerateAuthKey(ra.Username, ra.Realm, "secret"), ra.Username == "hap"
 		},
-		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: pc, RelayAddressGenerator: &turn.RelayAddressGeneratorStatic{
-			RelayAddress: net.ParseIP("127.0.0.1"), Address: "127.0.0.1"}}}})
+		PacketConnConfigs: []turn.PacketConnConfig{{PacketConn: pc, RelayAddressGenerator: relay}},
+		ListenerConfigs:   []turn.ListenerConfig{{Listener: l, RelayAddressGenerator: relay}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
-	s := ports.PeerServers{TURN: "turn:" + pc.LocalAddr().String(), Username: "hap", Password: "secret"}
-	a, b := connect(t, NewRelayOnly(), s)
-	if err := a.Send([]byte("hi")); err != nil {
+	return ports.PeerServers{TURN: "turn:" + pc.LocalAddr().String(), Username: "hap", Password: "secret"}
+}
+
+// relays checks that a frame from a reaches b through the TURN server.
+func relays(t *testing.T, a, b ports.PeerConn, frame string) {
+	t.Helper()
+	if err := a.Send([]byte(frame)); err != nil {
 		t.Fatal(err)
 	}
-	if got := wait(t, "frame", b.Recv()); string(got) != "hi" || a.Via() != "relay" {
+	if got := wait(t, "frame "+frame, b.Recv()); string(got) != frame || a.Via() != "relay" {
 		t.Errorf("got %q via %q", got, a.Via())
+	}
+}
+
+func TestARelayedConnection(t *testing.T) {
+	a, b := connect(t, NewRelayOnly(), relayServer(t, 0))
+	relays(t, a, b, "hi")
+}
+
+// A TURN server that expires channels before Pion renews them used to cut every
+// connection through it.
+func TestARelayedConnectionOutlivesItsChannels(t *testing.T) {
+	const lifetime = 5 * time.Second // longer than connecting takes
+	for _, transport := range []string{"udp", "tcp"} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			s := relayServer(t, lifetime)
+			s.TURN += "?transport=" + transport
+			a, b := connect(t, NewRelayOnly(), s)
+			relays(t, a, b, "before")
+			time.Sleep(lifetime)
+			relays(t, a, b, "after")
+			relays(t, b, a, "and back")
+		})
 	}
 }
 
@@ -105,6 +140,9 @@ func TestStoppingWhileDescribing(t *testing.T) {
 //
 //	HAP_TEST_TURN_URL=turn:host:3478 HAP_TEST_TURN_USERNAME=… HAP_TEST_TURN_PASSWORD=… \
 //		go test ./internal/chatmesh/webrtc -run Live -v
+//
+// HAP_TEST_TURN_HOLD=6m also keeps each connection open that long, which is
+// what shows a server that expires channels early.
 func TestLiveServers(t *testing.T) {
 	url := os.Getenv("HAP_TEST_TURN_URL")
 	if url == "" {
@@ -116,13 +154,19 @@ func TestLiveServers(t *testing.T) {
 			a, b := connect(t, NewRelayOnly(), ports.PeerServers{TURN: url + "?transport=" + transport,
 				Username: os.Getenv("HAP_TEST_TURN_USERNAME"), Password: os.Getenv("HAP_TEST_TURN_PASSWORD")})
 			start := time.Now()
-			if err := a.Send([]byte("hi")); err != nil {
-				t.Fatal(err)
-			}
-			if got := wait(t, "frame", b.Recv()); string(got) != "hi" || a.Via() != "relay" {
-				t.Errorf("got %q via %q", got, a.Via())
-			}
+			relays(t, a, b, "hi")
 			t.Logf("relayed in %s", time.Since(start).Round(time.Millisecond))
+			hold, _ := time.ParseDuration(os.Getenv("HAP_TEST_TURN_HOLD"))
+			for time.Since(start) < hold {
+				select {
+				case <-a.Closed():
+				case <-b.Closed():
+				case <-time.After(10 * time.Second):
+					relays(t, a, b, "still there")
+					continue
+				}
+				t.Fatalf("cut after %s", time.Since(start).Round(time.Second))
+			}
 		})
 	}
 }
