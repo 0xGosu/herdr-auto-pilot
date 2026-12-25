@@ -8,6 +8,10 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.91
+
+- Fixed chat between machines dropping every 4m35s through some TURN relays (free.expressturn.com among them), which delayed messages sent just before each reconnect; update every machine that has a `chat.turn_url`
+
 ## 0.9.90
 
 - Fixed `hap chat` staying disconnected for up to 10 minutes at a time behind a TURN relay that cuts quiet connections after about four minutes: hap now reconnects within seconds. Update every machine in the chat, since only one side of each pair starts the connection
