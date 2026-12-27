@@ -58,7 +58,7 @@ func TestChatWakeLine(t *testing.T) {
 		{Seq: 3, Channel: "dev", Sender: "otter@laptop"},
 	})
 	want := `You were mentioned in #general by crow@laptop and others, in #dev by otter@laptop. ` +
-		`Run: hap chat channel read "#general" && hap chat channel read "#dev"`
+		`Run: hap chat channel read "#general" --limit 50 && hap chat channel read "#dev" --limit 50`
 	if line != want || len(seqs) != 3 {
 		t.Errorf("line = %q %v\nwant %q", line, seqs, want)
 	}

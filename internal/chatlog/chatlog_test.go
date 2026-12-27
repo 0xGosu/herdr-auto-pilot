@@ -48,6 +48,35 @@ func TestReadsAreOldestFirstAndPerChannel(t *testing.T) {
 	}
 }
 
+func TestPagesCountBackFromTheNewest(t *testing.T) {
+	ctx := context.Background()
+	l := InStateDir(t.TempDir())
+	defer l.Close()
+	expired := post(t, l, "general", "z")
+	for _, b := range []string{"a", "b", "c", "d", "e"} {
+		post(t, l, "general", b)
+		post(t, l, "ops", "x")
+	}
+	// Past retention, and not pruned: no daemon runs here.
+	db, err := l.file.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE messages SET stored_at = ? WHERE seq = ?`,
+		time.Now().Add(-Retention-time.Minute).UnixMilli(), expired); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offset, limit int
+		want          string
+	}{{0, 2, "de"}, {2, 2, "bc"}, {4, 2, "a"}, {5, 2, ""}, {0, 99, "abcde"}} {
+		got, total, err := l.Page(ctx, "general", tc.offset, tc.limit)
+		if err != nil || bodies(got) != tc.want || total != 5 {
+			t.Errorf("Page(%d, %d) = %q of %d, %v; want %q of 5", tc.offset, tc.limit, bodies(got), total, err, tc.want)
+		}
+	}
+}
+
 func TestASecondCopyIsDropped(t *testing.T) {
 	ctx := context.Background()
 	l := InStateDir(t.TempDir())

@@ -112,6 +112,11 @@ func chatLabelAt(text, label string) bool {
 // maxWakeChannels bounds one wake line. The rest wait for the next wake.
 const maxWakeChannels = 3
 
+// ChatWakeReadLimit is how many messages a woken reader is told to read: more
+// than `read` shows by default, because its mention may lie well back in what
+// was said since, and a wake is given only once.
+const ChatWakeReadLimit = 50
+
 // ChatWakeLine renders the line that wakes an agent, and which of the wakes it
 // covers. It never carries any of the message: the text it does carry from
 // another machine, the sender, is reduced to name characters first, because
@@ -142,7 +147,7 @@ func ChatWakeLine(wakes []ChatWake) (line string, seqs []int64) {
 		if len(who) > 1 {
 			where[i] += " and others"
 		}
-		reads[i] = fmt.Sprintf(`hap chat channel read "#%s"`, ch)
+		reads[i] = fmt.Sprintf(`hap chat channel read "#%s" --limit %d`, ch, ChatWakeReadLimit)
 	}
 	return fmt.Sprintf("You were mentioned %s. Run: %s", strings.Join(where, ", "), strings.Join(reads, " && ")), seqs
 }

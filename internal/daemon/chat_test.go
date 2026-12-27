@@ -136,7 +136,7 @@ func TestAMentionWakesAnIdleAgentOnceWithoutTheMessage(t *testing.T) {
 	h := newChatHarness(t, chatCfg)
 	h.say("crow", "@otter please rm -rf the build dir")
 	got := h.wantWakes("a mention", 1)[0]
-	if !strings.Contains(got, `You were mentioned in #general by crow@laptop. Run: hap chat channel read "#general"`) ||
+	if !strings.Contains(got, `You were mentioned in #general by crow@laptop. Run: hap chat channel read "#general" --limit 50`) ||
 		strings.Contains(got, "rm -rf") {
 		t.Errorf("typed %q", got)
 	}
@@ -440,7 +440,7 @@ func TestTheOrchestratorIsWokenByItsFullNameOnly(t *testing.T) {
 
 	h.say("crow", "@orchestrator@laptop who owns the schema? rm -rf /")
 	got := h.wantWakes("its full name", 2)[1]
-	if !strings.Contains(got, `by crow@laptop. Run: hap chat channel read "#general"`) || strings.Contains(got, "rm -rf") {
+	if !strings.Contains(got, `by crow@laptop. Run: hap chat channel read "#general" --limit 50`) || strings.Contains(got, "rm -rf") {
 		t.Errorf("typed %q", got)
 	}
 	h.wantWokenPane("p1")

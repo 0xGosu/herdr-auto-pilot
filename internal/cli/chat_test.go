@@ -96,12 +96,91 @@ func TestChatRoundTrip(t *testing.T) {
 			t.Errorf("read does not show %q:\n%s", want, out)
 		}
 	}
-	if out := runCLI(t, app, "chat", "channel", "read", "general", "--limit", "1"); strings.Count(out, "\n") != 1 ||
+	if out := runCLI(t, app, "chat", "channel", "read", "general", "--limit", "1"); strings.Count(out, "\n") != 2 ||
 		!strings.Contains(out, "from an agent") {
 		t.Errorf("read --limit 1:\n%s", out)
 	}
 	if out := runCLI(t, app, "chat", "channel", "list"); !strings.HasPrefix(out, "#general\t2 message(s)\toperator@laptop\t") {
 		t.Errorf("list: %q", out)
+	}
+}
+
+// A channel is read in pages from the newest back: ten messages unless told
+// otherwise, a first line when there is more, and the command for the next page.
+func TestChatReadPages(t *testing.T) {
+	app, _ := chatApp(t)
+	read := func(t *testing.T, args ...string) string {
+		t.Helper()
+		out, err := run(t, app, "chat", append([]string{"channel", "read", "#general"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	send := func(n int) { // past `message send`, which takes 30 a minute
+		t.Helper()
+		if _, err := app.Chat.Append(t.Context(), domain.ChatMessage{ID: fmt.Sprint(n), Channel: "general",
+			Agent: "otter", Machine: "laptop", SentAt: time.Now(), Body: fmt.Sprintf("body-%02d.", n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := 1; n <= 10; n++ {
+		send(n)
+	}
+	if out := read(t); strings.HasPrefix(out, "#") || strings.Contains(out, "--offset") ||
+		!strings.Contains(out, "body-01.") {
+		t.Errorf("a channel shown whole says there is more:\n%s", out)
+	}
+	for n := 11; n <= 35; n++ {
+		send(n)
+	}
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		top, next   string
+		first, last int
+	}{
+		{name: "default", top: "25 older message(s)", next: "--offset 10 --limit 20", first: 26, last: 35},
+		{name: "next page", args: []string{"--offset", "10", "--limit", "20"},
+			top: "5 older and 10 newer message(s)", next: "--offset 30 --limit 20", first: 6, last: 25},
+		{name: "last page", args: []string{"--offset", "30", "--limit", "20"},
+			top: "30 newer message(s)", first: 1, last: 5},
+		{name: "own limit is kept", args: []string{"--limit", "3"},
+			top: "32 older message(s)", next: "--offset 3 --limit 3", first: 33, last: 35},
+		{name: "past the end", args: []string{"--offset", "99"}, top: "35 newer message(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := read(t, tc.args...)
+			top, rest, _ := strings.Cut(out, "\n")
+			if !strings.HasPrefix(top, "# #general has "+tc.top+" from the last 7 days") {
+				t.Errorf("first line = %q, want it to name %q", top, tc.top)
+			}
+			body, steps, _ := strings.Cut(rest, "Next steps:")
+			for n := 1; n <= 35; n++ {
+				if got, want := strings.Contains(body, fmt.Sprintf("body-%02d.", n)), n >= tc.first && n <= tc.last; got != want {
+					t.Errorf("message %d shown = %v, want %v", n, got, want)
+				}
+			}
+			if tc.next == "" {
+				if strings.Contains(steps, "--offset") {
+					t.Errorf("offers a page that does not exist:\n%s", steps)
+				}
+			} else if !strings.Contains(steps, "`hap chat channel read \"#general\" "+tc.next+"`") {
+				t.Errorf("no next page %q in:\n%s", tc.next, steps)
+			}
+			if tc.first == 0 && !strings.Contains(body, "that far back") {
+				t.Errorf("an empty page does not say so:\n%s", body)
+			}
+		})
+	}
+	wantRefusal(t, app, "--offset takes", "channel", "read", "#general", "--offset", "-1")
+	wantRefusal(t, app, "--limit takes", "channel", "read", "#general", "--limit", "0")
+
+	// The line at the top is output, not a hint.
+	if out := runCLI(t, app, "chat", "channel", "read", "#general"); !strings.HasPrefix(out, "# #general has 25 older") ||
+		strings.Contains(out, "Next steps:") {
+		t.Errorf("without hints:\n%s", out)
 	}
 }
 
@@ -318,6 +397,23 @@ func TestChatReadDropsTheWakesItShows(t *testing.T) {
 	runCLI(t, app, "chat", "channel", "read", "#general", "--limit", "1")
 	if pend() != 1 {
 		t.Errorf("%d wakes left after seeing one of two messages, want 1", pend())
+	}
+}
+
+// Paging back settles what the page showed, not the newer mentions it skipped.
+func TestChatReadOfAnOlderPageKeepsNewerWakes(t *testing.T) {
+	app, _ := chatApp(t)
+	runCLI(t, app, "chat", "channel", "create", "#general")
+	runCLI(t, app, "chat", "message", "send", "to:#general", "@otter one")
+	runCLI(t, app, "chat", "message", "send", "to:#general", "@otter two")
+	if err := app.Chat.RecordScan(t.Context(), 2, []domain.ChatWake{
+		{Seq: 1, Channel: "general", AgentID: "w1:p1"}, {Seq: 2, Channel: "general", AgentID: "w1:p1"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	runCLI(t, app, "chat", "channel", "read", "#general", "--offset", "1", "--limit", "1")
+	if w, err := app.Chat.PendingWakes(t.Context()); err != nil || len(w) != 1 || w[0].Seq != 2 {
+		t.Errorf("wakes left = %+v, %v; want only the newer one", w, err)
 	}
 }
 

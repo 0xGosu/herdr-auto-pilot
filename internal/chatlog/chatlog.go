@@ -175,6 +175,32 @@ func (l *Log) Latest(ctx context.Context, channel string, limit int) ([]domain.C
 	return msgs, err
 }
 
+// Page returns up to limit of the channel's messages, oldest first, leaving out
+// the newest offset, and how many the channel has in all. A message past
+// Retention counts for neither: only a running daemon prunes it.
+func (l *Log) Page(ctx context.Context, channel string, offset, limit int) (msgs []domain.ChatMessage, total int, err error) {
+	db, err := l.file.DB()
+	if err != nil {
+		return nil, 0, err
+	}
+	// One transaction: a message stored between the two reads would push one off
+	// the page that the count does not know of.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	cutoff := time.Now().Add(-Retention).UnixMilli()
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE channel = ? AND stored_at >= ?`,
+		channel, cutoff).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	msgs, err = scanMessages(ctx, tx, `SELECT `+columns+` FROM messages WHERE channel = ? AND stored_at >= ?
+		ORDER BY seq DESC LIMIT ? OFFSET ?`, channel, cutoff, limit, offset)
+	slices.Reverse(msgs)
+	return msgs, total, err
+}
+
 // Since returns up to limit of the channel's messages after seq, oldest first.
 func (l *Log) Since(ctx context.Context, channel string, after int64, limit int) ([]domain.ChatMessage, error) {
 	return l.query(ctx, `SELECT `+columns+` FROM messages WHERE channel = ? AND seq > ? ORDER BY seq LIMIT ?`, channel, after, limit)
@@ -208,6 +234,13 @@ func (l *Log) query(ctx context.Context, q string, args ...any) ([]domain.ChatMe
 	if err != nil {
 		return nil, err
 	}
+	return scanMessages(ctx, db, q, args...)
+}
+
+// scanMessages runs a query for columns on the database or a transaction.
+func scanMessages(ctx context.Context, db interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, q string, args ...any) ([]domain.ChatMessage, error) {
 	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err

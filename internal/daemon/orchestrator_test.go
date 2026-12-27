@@ -1256,7 +1256,7 @@ func TestOrchestratorDormancyMessageShape(t *testing.T) {
 	}
 	for _, want := range []string{"CronCreate", "CronList", "TaskStop", "`hap stream orchestrator`", "without `--resume`",
 		"`HAP_ACTOR=orchestrator`", "{self}", "{skills}", "`hap escalations`", wakeMarker,
-		"`hap chat channel read \"#<name>\"`"} {
+		"`hap chat channel read \"#<name>\" --limit 50`"} {
 		if !strings.Contains(orchestratorWakeNudge, want) {
 			t.Errorf("the wake message does not mention %s", want)
 		}
