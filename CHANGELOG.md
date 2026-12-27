@@ -8,6 +8,13 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.92
+
+- Fixed Claude Code 2.1.358's folder-trust dialog: resolving with "Yes, I trust this folder" now selects that row instead of committing "No" while hap reported success
+- Fixed a task being typed into a Claude question with checkboxes, which herdr reports as a finished turn: hap now escalates a single checkbox question, and refuses a typed reply to it, because only you can answer it in the pane
+- Fixed Claude question forms that start on a checkbox tab being missed: hap now captures and answers them like any other multi-tab form
+- Fixed hap walking through a question form's tabs again and again when the form mixes checkbox and plain tabs
+
 ## 0.9.91
 
 - Fixed chat between machines dropping every 4m35s through some TURN relays (free.expressturn.com among them), which delayed messages sent just before each reconnect; update every machine that has a `chat.turn_url`

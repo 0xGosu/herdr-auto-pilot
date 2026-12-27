@@ -1,4 +1,0 @@
-- Fixed Claude Code 2.1.358's folder-trust dialog: resolving with "Yes, I trust this folder" now selects that row instead of committing "No" while hap reported success
-- Fixed a task being typed into a Claude question with checkboxes, which herdr reports as a finished turn: hap now escalates a single checkbox question, and refuses a typed reply to it, because only you can answer it in the pane
-- Fixed Claude question forms that start on a checkbox tab being missed: hap now captures and answers them like any other multi-tab form
-- Fixed hap walking through a question form's tabs again and again when the form mixes checkbox and plain tabs
