@@ -216,25 +216,34 @@ func (a *App) ChatLeave(ctx context.Context, raw string) (name string, was bool,
 	return name, was, err
 }
 
-// ChatRead returns the channel's newest messages, oldest first, and counts the
-// running agent as having seen them: it joins the channel, and is not woken for
-// a mention it has just read.
-func (a *App) ChatRead(ctx context.Context, raw string, limit int) (string, []domain.ChatMessage, error) {
+// ChatPage is one page of a channel, oldest message first.
+type ChatPage struct {
+	Channel  string
+	Messages []domain.ChatMessage
+	// Older and Newer count the messages on either side of the page.
+	Older, Newer int
+}
+
+// ChatRead returns up to limit of the channel's messages, leaving out the newest
+// offset, and counts the running agent as having seen them: it joins the
+// channel, and is not woken for a mention it has just read.
+func (a *App) ChatRead(ctx context.Context, raw string, offset, limit int) (ChatPage, error) {
 	name, err := a.ChatChannel(ctx, raw)
 	if err != nil {
-		return "", nil, err
+		return ChatPage{}, err
 	}
-	msgs, err := a.Chat.Latest(ctx, name, limit)
+	msgs, total, err := a.Chat.Page(ctx, name, offset, limit)
 	if err != nil {
-		return "", nil, err
+		return ChatPage{}, err
 	}
+	page := ChatPage{Channel: name, Messages: msgs, Newer: min(offset, total), Older: max(total-offset-len(msgs), 0)}
 	// A pane nobody can identify may still read; it just joins nothing.
 	who, err := a.ChatSelf(ctx)
 	if err != nil || who.AgentID == "" {
-		return name, msgs, nil
+		return page, nil
 	}
 	if err := a.chatJoin(ctx, who, name, false); err != nil {
-		return "", nil, err
+		return ChatPage{}, err
 	}
 	if len(msgs) > 0 {
 		from, to := msgs[0].Seq, msgs[len(msgs)-1].Seq
@@ -245,7 +254,7 @@ func (a *App) ChatRead(ctx context.Context, raw string, limit int) (string, []do
 			err = a.Chat.MarkRead(ctx, name, domain.OrchestratorAgentName, from, to)
 		}
 	}
-	return name, msgs, err
+	return page, err
 }
 
 // ChatFollow prepares to stream a channel: its name, and who is following it.

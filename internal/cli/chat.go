@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/0xGosu/herdr-auto-pilot/internal/chatlog"
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
 	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
 )
@@ -18,8 +19,13 @@ const (
 	chatSendUsage    = `hap chat message send "from:agent@machine;to:#channel" "body"`
 )
 
-// defaultChatReadLimit is how many messages `read` shows without --limit.
-const defaultChatReadLimit = 50
+const (
+	// defaultChatReadLimit is how many messages `read` shows without --limit.
+	defaultChatReadLimit = 10
+	// chatNextPageLimit is the --limit of the next-page command after a read
+	// without one: whoever goes on reading wants more than the first look.
+	chatNextPageLimit = 20
+)
 
 // chatCommands are the registry entries for `hap chat`.
 func chatCommands() []Command {
@@ -63,12 +69,13 @@ func chatCommands() []Command {
 			Usage: []string{
 				`hap chat channel create "#channel"`,
 				"hap chat channel list",
-				`hap chat channel read "#channel" [--limit N]`,
+				`hap chat channel read "#channel" [--limit N] [--offset N]`,
 				`hap chat channel stream "#channel" [--resume N] [--include-self]`,
 				`hap chat channel leave "#channel"`,
 			},
 			Flags: []FlagDoc{
-				{Name: "--limit", Arg: "N", Default: fmt.Sprint(defaultChatReadLimit), Desc: "read: show the newest N messages"},
+				{Name: "--limit", Arg: "N", Default: fmt.Sprint(defaultChatReadLimit), Desc: "read: how many messages to show"},
+				{Name: "--offset", Arg: "N", Default: "0", Desc: "read: leave out the newest N messages, to page back"},
 				{Name: "--resume", Arg: "N", Desc: "stream: first replay every message after N (the last seq you handled)"},
 				{Name: "--include-self", Desc: "stream: also print the messages the agent running the command posted itself"},
 			},
@@ -77,7 +84,10 @@ func chatCommands() []Command {
 				"`read` prints the newest messages, oldest first:\n\n" +
 				"  <seq> <time UTC> #<channel> <agent>@<machine>: <body>\n\n" +
 				"A body's further lines are indented, so a line starting flush left is always a\n" +
-				"new message and never text inside one.\n\n" +
+				"new message and never text inside one. When the channel holds more than is shown,\n" +
+				"the first line starts with # and says how many, and the command for the next\n" +
+				"page is at the end. --offset counts back from the newest message, so each one\n" +
+				"posted while you page repeats a message you have already seen.\n\n" +
 				"`stream` prints the same, one message per line (a newline shows as \\n, a\n" +
 				"backslash as \\\\), until it is interrupted: point a watcher such as Claude's\n" +
 				"Monitor at it. Its first line is\n" +
@@ -91,7 +101,8 @@ func chatCommands() []Command {
 				"one channel are normal.",
 			Examples: []string{
 				`hap chat channel create "#general"`, "hap chat channel list",
-				`hap chat channel read "#general" --limit 20`, `hap chat channel stream "#general" --resume 128`,
+				`hap chat channel read "#general"`, `hap chat channel read "#general" --offset 10 --limit 20`,
+				`hap chat channel stream "#general" --resume 128`,
 			},
 			SelfHints: true,
 			Handler:   chatChannel,
@@ -174,9 +185,10 @@ func chatChannel(ctx context.Context, app *frontend.App, out io.Writer, args []s
 		}
 		return nil
 	case "read":
-		limit := defaultChatReadLimit
-		name, _, err := chatChannelArg("read", rest, func(fs *flag.FlagSet) {
+		limit, offset := defaultChatReadLimit, 0
+		name, set, err := chatChannelArg("read", rest, func(fs *flag.FlagSet) {
 			fs.IntVar(&limit, "limit", limit, "")
+			fs.IntVar(&offset, "offset", offset, "")
 		})
 		if err != nil {
 			return err
@@ -184,7 +196,14 @@ func chatChannel(ctx context.Context, app *frontend.App, out io.Writer, args []s
 		if limit < 1 {
 			return errors.New("--limit takes a number of messages, 1 or more")
 		}
-		return chatRead(ctx, app, out, name, limit)
+		if offset < 0 {
+			return errors.New("--offset takes a number of messages to leave out, 0 or more")
+		}
+		next := chatNextPageLimit
+		if set["limit"] {
+			next = limit
+		}
+		return chatRead(ctx, app, out, name, offset, limit, next)
 	case "stream":
 		var resume int64
 		var includeSelf bool
@@ -257,19 +276,47 @@ func chatList(ctx context.Context, app *frontend.App, out io.Writer) error {
 	return nil
 }
 
-func chatRead(ctx context.Context, app *frontend.App, out io.Writer, raw string, limit int) error {
-	name, msgs, err := app.ChatRead(ctx, raw, limit)
+func chatRead(ctx context.Context, app *frontend.App, out io.Writer, raw string, offset, limit, nextLimit int) error {
+	page, err := app.ChatRead(ctx, raw, offset, limit)
 	if err != nil {
 		return err
 	}
-	if len(msgs) == 0 {
-		fmt.Fprintf(out, "no messages in #%s\n", name)
+	fmt.Fprint(out, chatNotShown(page))
+	switch {
+	case len(page.Messages) == 0 && page.Newer > 0:
+		fmt.Fprintf(out, "no messages in #%s that far back\n", page.Channel)
+	case len(page.Messages) == 0:
+		fmt.Fprintf(out, "no messages in #%s\n", page.Channel)
 	}
-	for _, m := range msgs {
+	for _, m := range page.Messages {
 		fmt.Fprintln(out, m.Text())
 	}
-	PrintNextSteps(out, chatChannelHints(name))
+	var hints []Hint
+	if page.Older > 0 {
+		hints = append(hints, Hint{Why: "the next older messages", Cmd: fmt.Sprintf(
+			`hap chat channel read "#%s" --offset %d --limit %d`, page.Channel, offset+len(page.Messages), nextLimit)})
+	}
+	PrintNextSteps(out, append(hints, chatChannelHints(page.Channel)...))
 	return nil
+}
+
+// chatNotShown is the line above a page that is not the whole channel, "" when
+// it is. It is part of the output, not of the hints: a reader who turned those
+// off must still know. A message starts with its seq, so none reads like it.
+func chatNotShown(page frontend.ChatPage) string {
+	var rest string
+	switch {
+	case page.Older > 0 && page.Newer > 0:
+		rest = fmt.Sprintf("%d older and %d newer", page.Older, page.Newer)
+	case page.Older > 0:
+		rest = fmt.Sprintf("%d older", page.Older)
+	case page.Newer > 0:
+		rest = fmt.Sprintf("%d newer", page.Newer)
+	default:
+		return ""
+	}
+	return fmt.Sprintf("# #%s has %s message(s) from the last %d days not shown here\n",
+		page.Channel, rest, int(chatlog.Retention.Hours()/24))
 }
 
 // chatStream follows a channel until it is interrupted or its reader goes away.

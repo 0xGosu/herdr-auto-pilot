@@ -116,6 +116,10 @@ const maxWakeChannels = 3
 // covers. It never carries any of the message: the text it does carry from
 // another machine, the sender, is reduced to name characters first, because
 // this line is typed into an agent as if a person had written it.
+//
+// The read it names has no --limit on purpose: agents read more than their work
+// needs. A mention further back is found through the read's first line and its
+// next-page command.
 func ChatWakeLine(wakes []ChatWake) (line string, seqs []int64) {
 	var order []string
 	senders := map[string][]string{}

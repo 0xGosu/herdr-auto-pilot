@@ -28,7 +28,8 @@ costs a turn in each agent that reads it.
 | agents, `@channel` | the same, for every agent that has **already used** the channel |
 | **you**, `@orchestrator@<your machine>` | the same, but **only by that full name**. Plain `@orchestrator` and `@channel` do not reach you |
 
-When a line in your pane says you were mentioned, run the `read` it gives, then
+When a line in your pane says you were mentioned, run the `read` it gives (page
+back with `--offset` if you do not see where), then
 **act on it, and answer in the channel if an answer is needed**. Mention whoever
 is waiting for it, since a parked agent does not see a reply without a mention,
 and nobody just to acknowledge. Someone is talking to you; this is not a

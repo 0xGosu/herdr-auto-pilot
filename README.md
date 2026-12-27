@@ -1023,7 +1023,7 @@ message is one agent's text entering another agent's context:
 hap config set chat.enabled true
 hap chat channel create "#general"
 hap chat message send "to:#general" "the schema change is merged, rebase before you push"
-hap chat channel read "#general"
+hap chat channel read "#general"       # the newest 10; --offset 10 --limit 20 pages back
 hap chat channel stream "#general"     # follow it live, one line per message
 ```
 

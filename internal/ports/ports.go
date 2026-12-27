@@ -312,6 +312,9 @@ type ChatLog interface {
 	Append(ctx context.Context, m domain.ChatMessage) (int64, error)
 	// Latest returns the channel's newest messages, up to limit, oldest first.
 	Latest(ctx context.Context, channel string, limit int) ([]domain.ChatMessage, error)
+	// Page returns up to limit of the channel's messages, oldest first, leaving
+	// out the newest offset, and how many the channel has in all.
+	Page(ctx context.Context, channel string, offset, limit int) (msgs []domain.ChatMessage, total int, err error)
 	// Since returns up to limit of the channel's messages after seq, oldest first.
 	Since(ctx context.Context, channel string, after int64, limit int) ([]domain.ChatMessage, error)
 	// Head is the highest sequence number ever assigned (0 for a fresh log).
