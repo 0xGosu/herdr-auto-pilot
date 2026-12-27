@@ -1309,6 +1309,11 @@ type agentRow struct {
 	// while the node is the one thing they need in order to act on the row.
 	Location string
 	Disabled bool
+	// IsOrchestrator marks the full-self-prompting orchestrator's row, and
+	// Orchestrator says what it is there to do: watching while the mode is on,
+	// dormant while a session is left over from it.
+	IsOrchestrator bool
+	Orchestrator   domain.OrchestratorMode
 	// Snoozed: notices about this agent's QUEUE are silenced, but hap still
 	// answers its prompts. Rendered apart from Disabled, never folded into it —
 	// they are different switches and an operator reading one for the other is
@@ -1347,7 +1352,7 @@ func (m Model) localRow(a domain.AgentTransition) agentRow {
 func (m Model) localRowAt(a domain.AgentTransition, now time.Time) agentRow {
 	st := m.data.status
 	wait, waiting := st.AgentWaiting(a.AgentID, now)
-	return agentRow{
+	row := agentRow{
 		AgentTransition: a,
 		Name:            st.AgentName(a.AgentID),
 		Location:        agentLocation(a, st),
@@ -1357,6 +1362,8 @@ func (m Model) localRowAt(a domain.AgentTransition, now time.Time) agentRow {
 		Wait:            wait,
 		Stats:           st.StatsFor(a.AgentID),
 	}
+	row.Orchestrator, row.IsOrchestrator = st.LocalOrchestrator(a)
+	return row
 }
 
 // agentRows is the Agents tab's flat row list, before the search filter.
@@ -1371,7 +1378,7 @@ func (m Model) agentRows() []agentRow {
 		if offlineTooLong(r, now) {
 			continue
 		}
-		rows = append(rows, agentRow{
+		row := agentRow{
 			AgentTransition: r.Transition(),
 			NodeID:          r.NodeID,
 			NodeLabel:       r.NodeLabel,
@@ -1383,7 +1390,9 @@ func (m Model) agentRows() []agentRow {
 			Wait:            r.Wait,
 			Stale:           r.Stale,
 			Stats:           r.Stats,
-		})
+		}
+		row.Orchestrator, row.IsOrchestrator = st.RemoteOrchestrator(r)
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -1422,6 +1431,8 @@ func (m Model) visibleAgents() []agentRow {
 		if m.query[tabAgents] != "" {
 			automation := "enabled"
 			switch {
+			case r.IsOrchestrator:
+				automation = string(r.Orchestrator)
 			case r.Disabled:
 				automation = "disabled"
 			case r.Snoozed:
@@ -5485,6 +5496,10 @@ func (m Model) disableSelectedAgentPrompt() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) disableAgentPrompt(r agentRow) (tea.Model, tea.Cmd) {
+	if r.IsOrchestrator {
+		m.message = orchestratorSwitchNote
+		return m, nil
+	}
 	if r.Disabled {
 		m.message = "agent is already disabled"
 		return m, nil
@@ -5528,6 +5543,10 @@ func (m Model) enableSelectedAgent() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) enableAgent(r agentRow) (tea.Model, tea.Cmd) {
+	if r.IsOrchestrator {
+		m.message = orchestratorSwitchNote
+		return m, nil
+	}
 	if !r.Disabled {
 		m.message = "agent is already enabled"
 		return m, nil
@@ -6203,6 +6222,8 @@ func (m Model) agentDetailLines(r agentRow, w int) []string {
 	}
 	status := a.Status
 	switch {
+	case r.IsOrchestrator:
+		status += orchestratorModeNote(r.Orchestrator)
 	case r.Disabled:
 		status += " [DISABLED]"
 	case r.Snoozed:
@@ -8466,7 +8487,7 @@ func (m Model) renderAgents(b *strings.Builder) {
 			// Selected wins over faint: the cursor must be visible on a remote
 			// row, which is the whole point of the rows being reachable.
 			line = m.styles().selected.Render(line)
-		case isOrchestratorRow(r):
+		case r.IsOrchestrator:
 			// Ahead of the remote dimming: whichever machine runs it, the
 			// orchestrator is never one of the herd.
 			line = m.styles().orchestrator.Render(line)
@@ -8478,11 +8499,21 @@ func (m Model) renderAgents(b *strings.Builder) {
 	m.renderMoreRows(b, len(agents)-end)
 }
 
-// isOrchestratorRow reports whether a row is the full-self-prompting
-// orchestrator, by the hap name the daemon reserves for it.
-func isOrchestratorRow(r agentRow) bool {
-	return !r.sep && r.Name == domain.OrchestratorAgentName
+// orchestratorModeNote explains the orchestrator's mode after its own status in
+// the detail pane, "" when its machine has not said.
+func orchestratorModeNote(mode domain.OrchestratorMode) string {
+	switch mode {
+	case domain.OrchestratorWatching:
+		return " [WATCHING: full self-prompting is on]"
+	case domain.OrchestratorDormant:
+		return " [DORMANT: full self-prompting is off, or has no orchestrator command]"
+	}
+	return ""
 }
+
+// orchestratorSwitchNote answers the disable and enable keys on the
+// orchestrator's row, where neither would change anything the operator can see.
+const orchestratorSwitchNote = "hap never answers the orchestrator — there is nothing to disable or enable"
 
 // agentRowStatus renders the STATUS column.
 //
@@ -8493,6 +8524,14 @@ func isOrchestratorRow(r agentRow) bool {
 func agentRowStatus(r agentRow) string {
 	status := r.Status
 	switch {
+	case r.IsOrchestrator:
+		// Never DISABLED, though the daemon disables its pane to keep hap's
+		// answers off it: that read as "the orchestrator is not running".
+		// A prompt on its screen comes first: hap answers none there, so it
+		// stands until the operator does.
+		if r.Orchestrator != domain.OrchestratorModeUnknown && status != "blocked" {
+			status = strings.ToUpper(string(r.Orchestrator))
+		}
 	case r.Disabled:
 		status = "DISABLED"
 	case r.Snoozed:

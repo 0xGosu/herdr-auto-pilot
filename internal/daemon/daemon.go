@@ -817,7 +817,7 @@ type Daemon struct {
 	// daemon appears in the fleet on its first beat rather than a minute later.
 	// Guarded by d.mu.
 	lastNodeUpsert time.Time
-	lastNodeChat   bool // chat.enabled as last written there
+	lastNodeSaid   nodeSwitches // as last written there
 }
 
 // idleMark is one agent's parked-since timestamp, pinned to the terminal it
@@ -1494,17 +1494,34 @@ func (d *Daemon) writeHealth(startedAt time.Time) {
 // The first call always writes: a daemon that has just started must appear to
 // the fleet immediately, not after a full interval.
 func (d *Daemon) maybeUpsertNode(startedAt time.Time, now time.Time) {
+	cfg, _, _ := d.snapshot()
+	// A change of these is published at once. Chat: the others connect, or stop
+	// queueing messages, on the strength of it. The orchestrator: their TUI
+	// finds its row by the pane, and says there whether it is watching.
+	said := d.nodeSwitches(cfg)
 	d.mu.Lock()
-	// Turning chat on or off is published at once: the others connect, or stop
-	// queueing messages, on the strength of it.
-	chat := d.cfg.Chat.Enabled
-	if !d.lastNodeUpsert.IsZero() && now.Sub(d.lastNodeUpsert) < domain.NodeHeartbeat && chat == d.lastNodeChat {
+	if !d.lastNodeUpsert.IsZero() && now.Sub(d.lastNodeUpsert) < domain.NodeHeartbeat && said == d.lastNodeSaid {
 		d.mu.Unlock()
 		return
 	}
-	d.lastNodeUpsert, d.lastNodeChat = now, chat
+	d.lastNodeUpsert, d.lastNodeSaid = now, said
 	d.mu.Unlock()
 	d.upsertNode(startedAt)
+}
+
+// nodeSwitches is what the nodes row says about this machine's settings.
+type nodeSwitches struct {
+	chat             bool
+	orchestrator     domain.OrchestratorMode
+	orchestratorPane string
+}
+
+func (d *Daemon) nodeSwitches(cfg config.Config) nodeSwitches {
+	return nodeSwitches{
+		chat:             cfg.Chat.Enabled,
+		orchestrator:     domain.OrchestratorModeOf(d.orchestratorModeOn(cfg)),
+		orchestratorPane: d.orchestratorIdentity().PaneID,
+	}
 }
 
 // upsertNode refreshes this node's row in the shared nodes table: label,
@@ -1518,12 +1535,15 @@ func (d *Daemon) upsertNode(startedAt time.Time) {
 		}
 	}
 	cfg, _, _ := d.snapshot()
+	said := d.nodeSwitches(cfg)
 	err := d.opt.Store.UpsertNode(context.Background(), domain.NodeInfo{
-		Label:       label,
-		HapVersion:  buildinfo.Version,
-		StartedAt:   startedAt,
-		LastSeen:    d.opt.Clock.Now(),
-		ChatEnabled: cfg.Chat.Enabled,
+		Label:            label,
+		HapVersion:       buildinfo.Version,
+		StartedAt:        startedAt,
+		LastSeen:         d.opt.Clock.Now(),
+		ChatEnabled:      said.chat,
+		Orchestrator:     said.orchestrator,
+		OrchestratorPane: said.orchestratorPane,
 	})
 	if err != nil {
 		slog.Debug("node heartbeat write failed", "error", err)

@@ -89,6 +89,30 @@ func (st Status) NodeLabel(nodeID string) string {
 	return domain.NodeLabelOrID(domain.NodeInfo{ID: nodeID})
 }
 
+// LocalOrchestrator reports whether an agent of this machine is its
+// orchestrator, and what that is there to do.
+//
+// By the session the daemon recorded, never by name: any agent can be called
+// "orchestrator", and hap answers that one like every other.
+func (st Status) LocalOrchestrator(a domain.AgentTransition) (domain.OrchestratorMode, bool) {
+	if !st.OrchestratorIdentity.Matches(a) {
+		return domain.OrchestratorModeUnknown, false
+	}
+	return st.Orchestrator, true
+}
+
+// RemoteOrchestrator is LocalOrchestrator for another machine's agent, by what
+// that machine published. One that never said is asked by the name and the
+// disable its daemon gives the session, the only signs it leaves.
+func (st Status) RemoteOrchestrator(r RemoteAgent) (domain.OrchestratorMode, bool) {
+	for _, n := range st.Nodes {
+		if n.ID == r.NodeID && n.Orchestrator != domain.OrchestratorModeUnknown {
+			return n.Orchestrator, n.OrchestratorPane != "" && n.OrchestratorPane == r.PaneID
+		}
+	}
+	return domain.OrchestratorModeUnknown, r.Disabled && r.Name == domain.OrchestratorAgentName
+}
+
 // RecordAgent is the AGENT column for ANY audit record — an escalation or a
 // plain audit row: the local name for this node's rows, name@node for another
 // machine's.

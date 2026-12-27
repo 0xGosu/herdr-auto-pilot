@@ -968,6 +968,11 @@ autonomous pane actions for it: would-be actions are audited as `denied` with
 `[agent_disabled]`, and would-be escalations are written directly as `dismissed`
 with the same tag, never entering the pending queue.
 
+The orchestrator's row in the TUI has two statuses of its own: `WATCHING` while
+full self-prompting is on, and `DORMANT` while it is off and the session is still
+open. It reads `blocked` when a prompt on its screen waits for you, since hap never
+answers the orchestrator. `v` shows what the session itself is doing.
+
 **`hap snooze` is the narrow switch, not a gentler disable.** It silences only
 the notices about an agent's *queue* — `no_task_source`, `task_source_exhausted`
 and the hand-out proposal — and withholds it from the idle task poll. Everything

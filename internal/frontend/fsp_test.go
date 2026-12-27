@@ -396,3 +396,64 @@ func TestFSPRecordingIsSkippedWhenTheWriteIsRefused(t *testing.T) {
 		t.Fatalf("a refused enable recorded %d history row(s)", obs.inserts)
 	}
 }
+
+// Which row is an orchestrator, and what it is for, comes from the recorded
+// session: this machine's own, or the one the other machine published.
+func TestStatusFindsEachOrchestratorByItsSession(t *testing.T) {
+	st := frontend.Status{NodeID: "here", Orchestrator: domain.OrchestratorDormant,
+		OrchestratorIdentity: domain.OrchestratorIdentity{PaneID: "w1:p1", TerminalID: "t1"},
+		Nodes:                []domain.NodeInfo{{ID: "peer", Orchestrator: domain.OrchestratorWatching, OrchestratorPane: "w9:p9"}, {ID: "old"}}}
+	for _, tc := range []struct {
+		pane, terminal string
+		is             bool
+	}{{"w1:p1", "t1", true}, {"w1:p1", "t2", false}, {"w9:p9", "t9", false}} {
+		mode, is := st.LocalOrchestrator(domain.AgentTransition{AgentID: tc.pane, PaneID: tc.pane, TerminalID: tc.terminal})
+		if is != tc.is || is && mode != domain.OrchestratorDormant {
+			t.Errorf("local %s/%s = %q, %v; want %v", tc.pane, tc.terminal, mode, is, tc.is)
+		}
+	}
+	for _, tc := range []struct {
+		node, pane, name string
+		disabled, is     bool
+		mode             domain.OrchestratorMode
+	}{
+		{"peer", "w9:p9", "renamed", true, true, domain.OrchestratorWatching},
+		{"peer", "w1:p1", domain.OrchestratorAgentName, true, false, domain.OrchestratorWatching},
+		{"old", "w1:p1", domain.OrchestratorAgentName, true, true, domain.OrchestratorModeUnknown},
+		{"old", "w1:p1", domain.OrchestratorAgentName, false, false, domain.OrchestratorModeUnknown},
+	} {
+		mode, is := st.RemoteOrchestrator(frontend.RemoteAgent{Name: tc.name, Disabled: tc.disabled,
+			RosterAgent: domain.RosterAgent{NodeID: tc.node, AgentID: tc.pane, PaneID: tc.pane}})
+		if is != tc.is || mode != tc.mode {
+			t.Errorf("remote %+v = %q, %v", tc, mode, is)
+		}
+	}
+}
+
+// The operator's own row reads the config, not what the daemon last published.
+func TestStatusReadsTheLocalOrchestratorModeFromTheConfig(t *testing.T) {
+	app, _ := testApp(t)
+	setLLMCommand(t, app)
+	app.RecordedOrchestrator = func() domain.OrchestratorIdentity { return domain.OrchestratorIdentity{PaneID: "w1:p1"} }
+	check := func(when string, want domain.OrchestratorMode) {
+		t.Helper()
+		st, err := app.GetStatus(t.Context())
+		if err != nil || st.Orchestrator != want || st.OrchestratorIdentity.PaneID != "w1:p1" {
+			t.Errorf("%s: %q in %+v, %v; want %q", when, st.Orchestrator, st.OrchestratorIdentity, err, want)
+		}
+	}
+	set := func(on bool) {
+		t.Helper()
+		if err := app.SetFullSelfPrompting(t.Context(), on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	check("on without an orchestrator command", domain.OrchestratorDormant)
+	if _, err := app.SetField(t.Context(), "full_self_prompting.orchestrator_agent_command", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	check("on", domain.OrchestratorWatching)
+	set(false)
+	check("off", domain.OrchestratorDormant)
+}

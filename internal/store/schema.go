@@ -474,7 +474,11 @@ CREATE TABLE IF NOT EXISTS nodes (
 	-- publish their roster faster while anyone is (see daemon.rosterDemand).
 	watching_until INTEGER NOT NULL DEFAULT 0,
 	-- That machine's chat.enabled.
-	chat_enabled INTEGER NOT NULL DEFAULT 0
+	chat_enabled INTEGER NOT NULL DEFAULT 0,
+	-- domain.OrchestratorMode: whether its orchestrator watches or rests.
+	orchestrator TEXT NOT NULL DEFAULT '',
+	-- The pane of that session, '' for none. Its name does not identify it.
+	orchestrator_pane TEXT NOT NULL DEFAULT ''
 );
 -- The chat channels (hap chat), one list for the whole fleet: like signatures, a row
 -- belongs to no node, so there is no node_id here. The messages are NOT in this
@@ -617,6 +621,9 @@ var columnAdds = []columnAdd{
 	{"agent_roster", "list_seq", `ALTER TABLE agent_roster ADD COLUMN list_seq INTEGER NOT NULL DEFAULT 0`},
 	// 0 on a node running an older build, which has no chat between machines.
 	{"nodes", "chat_enabled", `ALTER TABLE nodes ADD COLUMN chat_enabled INTEGER NOT NULL DEFAULT 0`},
+	// '' on a node that has only run older builds, which do not say.
+	{"nodes", "orchestrator", `ALTER TABLE nodes ADD COLUMN orchestrator TEXT NOT NULL DEFAULT ''`},
+	{"nodes", "orchestrator_pane", `ALTER TABLE nodes ADD COLUMN orchestrator_pane TEXT NOT NULL DEFAULT ''`},
 }
 
 // nodeOwnedIntegerPKTables are the INTEGER PRIMARY KEY tables that gained a
