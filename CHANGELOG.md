@@ -8,6 +8,10 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.94
+
+- Fixed the TUI showing a running orchestrator as `DISABLED`: its row now reads `WATCHING` while full self-prompting is on, `DORMANT` while it is off and the session is still open, and `blocked` when it waits for you at a prompt
+
 ## 0.9.93
 
 - Changed `hap chat channel read` to show the newest 10 messages by default instead of 50; when the channel has more, the first line says how many
