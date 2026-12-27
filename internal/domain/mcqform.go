@@ -200,6 +200,74 @@ func ClaudeMCQForm(pane string) bool {
 	return mcqSingleFooterRE.MatchString(pane)
 }
 
+// claudeQuestionFooterRE matches the key-hint line under every AskUserQuestion
+// render since v2.1.207, whatever the focused row offers: "enter to select" on
+// options, "space to toggle" on checkboxes, "enter to confirm" on a checkbox
+// question's Submit row. Both ends are required, so the remote-environment
+// picker ("Enter to select · Esc to cancel") and the permission dialogs, which
+// have deliverers of their own, do not match.
+var claudeQuestionFooterRE = regexp.MustCompile(`(?i)^(?:enter to select · .*|↑/↓ )to navigate · .*esc to cancel$`)
+
+// ClaudeQuestionStanding reports whether an AskUserQuestion form is what
+// Claude is waiting at: its key hints are the LAST thing in the capture, with
+// numbered options above. End-anchored, unlike ClaudeMCQForm, so it needs no
+// "blocked" from herdr to tell a live form from one left in the scrollback — a
+// live composer always draws below the latter.
+//
+// That matters because herdr (0.9.5, Claude Code 2.1.358, verified live) reports
+// a question with a CHECKBOX row focused as "done": its blocked rule wants an
+// Enter hint and that footer has none. Taken for a finished turn, the form got a
+// task hand-out typed into its free-text row.
+func ClaudeQuestionStanding(pane string) bool {
+	_, ok := claudeQuestionFooter(pane)
+	return ok
+}
+
+// ClaudeCheckboxFocused reports a standing question (ClaudeQuestionStanding)
+// whose focused row is a checkbox: the one state herdr reports as "done".
+func ClaudeCheckboxFocused(pane string) bool {
+	footer, ok := claudeQuestionFooter(pane)
+	return ok && strings.Contains(strings.ToLower(footer), "space to toggle")
+}
+
+// claudeQuestionFooter returns the key hints of a standing question.
+func claudeQuestionFooter(pane string) (string, bool) {
+	lines := trimTrailingBlank(strings.Split(strings.ReplaceAll(pane, "\r", ""), "\n"))
+	// A narrow pane wraps the hints, so the footer is the trailing run of
+	// non-blank lines: a blank separates it from the form.
+	footer := ""
+	for i, n := len(lines)-1, 0; i >= 0 && n < claudeQuestionFooterLines; i, n = i-1, n+1 {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			break
+		}
+		footer = strings.TrimSpace(line + " " + footer)
+		if claudeQuestionFooterRE.MatchString(footer) {
+			return footer, len(ParseNumberedOptions(strings.Join(lines[:i], "\n"))) > 0
+		}
+	}
+	return "", false
+}
+
+// claudeQuestionFooterLines is how many lines a wrapped footer may take.
+const claudeQuestionFooterLines = 4
+
+// ClaudeQuestionUnanswerable reports a standing AskUserQuestion form hap has no
+// deliverer for: the single question with checkboxes, which since v2.1.339 has
+// no tab row and commits on an unnumbered Submit row. No text or digit answers
+// it — text lands in its "Type something else" row — so it is the operator's to
+// answer in the pane.
+func ClaudeQuestionUnanswerable(pane string) bool {
+	return ClaudeQuestionStanding(pane) && !ClaudeMCQForm(pane)
+}
+
+// AnswersAPrompt reports whether a reply to sitType answers a prompt on screen
+// rather than being a message for the composer. Approval counts beside choice:
+// a question worded "Do you want to …" is classified as one.
+func AnswersAPrompt(sitType SituationType) bool {
+	return sitType == SituationChoice || sitType == SituationApproval
+}
+
 // ParseMCQForm recognizes the agent's structural MCQ form and returns the
 // navigation protocol state. It deliberately remains agent-scoped: identical
 // text from another agent is narration, not a license to send keystrokes.

@@ -3714,7 +3714,7 @@ func (d *Daemon) deliverAutonomousClaimed(ctx context.Context, s domain.Situatio
 	// definition, so "the pane is idle" is the only evidence it has that nobody
 	// is there — and it is wrong exactly when somebody has started typing and
 	// not yet submitted (#526).
-	if err := d.composerRefusal(ctx, s.PaneID, s.AgentType); err != nil {
+	if err := d.replyRefusal(ctx, s.PaneID, s.AgentType, s.Type); err != nil {
 		slog.Info("not sending: the composer is not free for typed text",
 			"agent", s.AgentID, "reason", err)
 		return abandon()
@@ -3784,7 +3784,7 @@ func (d *Daemon) deliverAutonomousClaimed(ctx context.Context, s domain.Situatio
 	// The same last look for a human, and it needs one for the same reason: the
 	// earlier proof is seconds old, and starting to type is exactly the thing an
 	// operator does in those seconds.
-	if err := d.composerRefusal(ctx, s.PaneID, s.AgentType); err != nil {
+	if err := d.replyRefusal(ctx, s.PaneID, s.AgentType, s.Type); err != nil {
 		slog.Info("the composer stopped being free between the proof and the send; nothing was typed",
 			"agent", s.AgentID, "reason", err)
 		rollback()
@@ -6308,6 +6308,11 @@ func (d *Daemon) handleLLMOutcome(ctx context.Context, res llmOutcome) {
 	// visible re-read verified current above, so this costs no extra round trip.
 	if typing, known := domain.OperatorTyping(s.AgentType, pane); known && typing {
 		reject(domain.ReasonLLMNoSubmit, "stale: an operator has a draft in the composer")
+		return
+	}
+	if !domain.AnswersAPrompt(s.Type) && strings.EqualFold(s.AgentType, "claude") &&
+		domain.ClaudeQuestionStanding(pane) {
+		reject(domain.ReasonLLMNoSubmit, "stale: Claude is asking a question on screen")
 		return
 	}
 	if domain.UnmatchedMenuReply(s.Type, s.AgentType, pane, llmDec.Action) {

@@ -437,7 +437,7 @@ func (c *CLI) paneShowsStandingForm(ctx context.Context, paneID string) bool {
 	if _, ok := domain.ClaudeFolderTrust(content); ok {
 		return true
 	}
-	if domain.CodexPlanApprovalForm(content) {
+	if domain.CodexPlanApprovalForm(content) || domain.ClaudeQuestionStanding(content) {
 		return true
 	}
 	if _, ok := domain.MultiTabForm(content); ok {

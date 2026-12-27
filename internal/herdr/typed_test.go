@@ -414,23 +414,27 @@ func TestClaudeTypedBodyBytesBoundThePasteThreshold(t *testing.T) {
 	}
 }
 
-func TestClaudeTypedInputWithholdsItsEnterFromTheFolderTrustDialog(t *testing.T) {
+func TestClaudeTypedInputWithholdsItsEnterFromClaudeForms(t *testing.T) {
 	// herdr reports the folder-trust dialog blocked, but the Enter guard reads
 	// the screen, not the status: an Enter there commits the row under the
 	// caret ("No, exit" ends the session; older builds put the caret on trust).
-	cli, fake, _ := newTypedCLI(t)
-	b, err := os.ReadFile("../classify/testdata/transcripts/approval_claude_folder_trust.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := fake.SetPaneContent(string(b)); err != nil {
-		t.Fatal(err)
-	}
-	err = cli.SendToAgent(context.Background(), "w1:p1", "claude", handOut)
-	if err == nil || !strings.Contains(err.Error(), "Enter was not pressed") {
-		t.Fatalf("want the Enter withheld from the folder-trust dialog, got %v", err)
-	}
-	if n := countCalls(fake.Calls(), "pane send-keys w1:p1 enter"); n != 0 {
-		t.Fatalf("an Enter reached the folder-trust dialog: %v", fake.Calls())
+	// A question it reports done, while a checkbox row has focus.
+	for _, name := range []string{"approval_claude_folder_trust.txt",
+		"approval_claude_folder_trust_v2358.txt", "unclassifiable_claude_checkbox_question.txt"} {
+		cli, fake, _ := newTypedCLI(t)
+		b, err := os.ReadFile("../classify/testdata/transcripts/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fake.SetPaneContent(string(b)); err != nil {
+			t.Fatal(err)
+		}
+		err = cli.SendToAgent(context.Background(), "w1:p1", "claude", handOut)
+		if err == nil || !strings.Contains(err.Error(), "Enter was not pressed") {
+			t.Fatalf("%s: want the Enter withheld, got %v", name, err)
+		}
+		if n := countCalls(fake.Calls(), "pane send-keys w1:p1 enter"); n != 0 {
+			t.Fatalf("%s: an Enter reached the form: %v", name, fake.Calls())
+		}
 	}
 }

@@ -1,0 +1,56 @@
+❯ Call AskUserQuestion once with exactly one question: header Shape, "Which shapes do you like?", multiSelect true, options Circle, Square, Triangle, no
+  previews.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Shape
+
+  Which shapes do you like?
+    1. [✔] Circle
+           Round shape with no corners
+    2. [ ] Square
+           Four equal sides and four right angles
+    3. [ ] Triangle
+           Three-sided shape with three corners
+    4. [ ] Type something else
+  ❯    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel

@@ -395,6 +395,8 @@ func (d *Daemon) handleTaskListReviewOutcome(ctx context.Context, res taskListRe
 		code := "operator_typing"
 		if errors.Is(err, errClaudeFolderTrust) {
 			code = "claude_folder_trust"
+		} else if errors.Is(err, errClaudeQuestion) {
+			code = "claude_question"
 		}
 		d.standDown(ctx, res, code, err.Error(), llmConf, proposal, now)
 		return

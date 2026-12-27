@@ -296,3 +296,37 @@ func TestKnownCwdFallsBackToTheRoster(t *testing.T) {
 		t.Errorf("knownCwd for a recycled pane = %q, want empty", got)
 	}
 }
+
+// Claude Code 2.1.358 redrew the dialog; read as unclassifiable, the operator's
+// "Yes" was typed as text and its Enter committed the "No" row, reported done.
+func TestQueuedReplyAnswersTheV2358FolderTrustDialog(t *testing.T) {
+	b, err := os.ReadFile("../classify/testdata/transcripts/approval_claude_folder_trust_v2358_ancestor.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caretNo := string(b)
+	caretYes := strings.NewReplacer(" ❯ No, ", "   No, ",
+		"   Yes, I trust this folder", " ❯ Yes, I trust this folder").Replace(caretNo)
+	h := newHarness(t, "")
+	h.herdr.setPane(caretNo)
+	h.push("w1:p1", "blocked")
+	rec := h.awaitFolderTrustEscalation(t)
+	if !strings.Contains(rec.Rationale, "/var/tmp/hap-probe-37Bx") {
+		t.Errorf("rationale does not name the folder: %s", rec.Rationale)
+	}
+	h.herdr.mu.Lock()
+	h.herdr.keyScript = []string{"down", "enter"}
+	h.herdr.keyScriptFrames = []string{caretYes, folderTrustClosedPane}
+	h.herdr.mu.Unlock()
+
+	got := h.deliverReplyNow(rec.ID, "Yes, I trust this folder", "w1:p1")
+	if got.Status != domain.AgentActionDone {
+		t.Fatalf("status = %q (%s), want done", got.Status, got.Error)
+	}
+	if keys := strings.Join(h.herdr.keysSent(), ","); keys != "down,enter" {
+		t.Errorf("keys = %q, want \"down,enter\"", keys)
+	}
+	if in := h.herdr.sentInputs(); len(in) != 0 {
+		t.Errorf("the label was typed: %v", in)
+	}
+}

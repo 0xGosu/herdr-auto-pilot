@@ -513,3 +513,64 @@ func TestDeliverFolderTrustFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// Text sent while Claude asks a question lands in the form's "Type something
+// else" row and reports success. The one-question checkbox form has no
+// deliverer, so every reply to it is refused; any other form refuses only a
+// reply that was not decided on it.
+func TestDeliverNeverTypesIntoAClaudeQuestion(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile("../classify/testdata/transcripts/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	checkbox := read("unclassifiable_claude_checkbox_question.txt")
+	tabs := read("choice_claude_mcq_tabs_checkbox_first.txt")
+	const task = "Next task: run the test suite"
+	tests := []struct {
+		name     string
+		pane     string
+		readErr  error
+		excerpt  string
+		outbound string
+		sitType  domain.SituationType
+		withheld bool
+	}{
+		{name: "label", pane: checkbox, excerpt: checkbox, outbound: "Circle",
+			sitType: domain.SituationUnclassifiable, withheld: true},
+		{name: "digit", pane: checkbox, excerpt: checkbox, outbound: "1",
+			sitType: domain.SituationChoice, withheld: true},
+		{name: "hand-out", pane: checkbox, excerpt: "❯ \n", outbound: task,
+			sitType: domain.SituationIdle, withheld: true},
+		{name: "unreadable", readErr: errRead, excerpt: checkbox, outbound: "Circle",
+			sitType: domain.SituationUnclassifiable, withheld: true},
+		{name: "hand-out into a tab form", pane: tabs, excerpt: "❯ \n", outbound: task,
+			sitType: domain.SituationIdle},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &fakeKeyHerdr{fakeHerdr: fakeHerdr{pane: tt.pane, readErr: tt.readErr}}
+			err := deliver.Deliver(context.Background(), deliver.Config{Herdr: h, KeyDelay: time.Nanosecond},
+				deliver.Request{PaneID: "w1:p1", AgentType: "claude", SituationType: tt.sitType,
+					PaneExcerpt: tt.excerpt, Outbound: tt.outbound})
+			if err == nil {
+				t.Error("delivered")
+			}
+			if errors.Is(err, deliver.ErrReplyWithheld) != tt.withheld {
+				t.Errorf("err = %v, withheld want %v", err, tt.withheld)
+			}
+			if len(h.inputs) != 0 || len(h.keys) != 0 {
+				t.Errorf("reached the pane: inputs=%v keys=%v", h.inputs, h.keys)
+			}
+		})
+	}
+	// Control: the same hand-out at a free composer is sent.
+	h := &fakeKeyHerdr{fakeHerdr: fakeHerdr{pane: "────────────\n❯ \n────────────\n"}}
+	if err := deliver.Deliver(context.Background(), deliver.Config{Herdr: h},
+		deliver.Request{PaneID: "w1:p1", AgentType: "claude", SituationType: domain.SituationIdle, Outbound: task}); err != nil ||
+		len(h.inputs) != 1 {
+		t.Errorf("control: err=%v inputs=%v", err, h.inputs)
+	}
+}

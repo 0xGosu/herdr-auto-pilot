@@ -56,7 +56,7 @@ func (f *fakeFolderTrust) Read(_ context.Context, _ string, _ int) (string, erro
 	}
 	screen := f.screen
 	if f.caret == 1 {
-		screen = strings.NewReplacer(" ❯ No, exit", "   No, exit",
+		screen = strings.NewReplacer(" ❯ No, ", "   No, ",
 			"   Yes, I trust this folder", " ❯ Yes, I trust this folder").Replace(screen)
 	}
 	return screen, nil
@@ -76,6 +76,28 @@ func TestClaudeFolderTrustWalksTheCaretByLabel(t *testing.T) {
 	}
 	if got := strings.Join(f.keys, " "); got != "down enter" {
 		t.Errorf("keys = %q, want \"down enter\"", got)
+	}
+}
+
+// The 2.1.358 layout: "Yes" used to be typed as text and its Enter committed
+// the "No" row the caret starts on.
+func TestClaudeFolderTrustAnswersTheV2358Dialog(t *testing.T) {
+	const stay = "No, continue without its permissions"
+	for reply, keys := range map[string]string{"Yes, I trust this folder": "down enter", stay: "enter"} {
+		f := newFakeFolderTrust(t, "approval_claude_folder_trust_v2358_ancestor.txt")
+		f.rows[0] = stay
+		if err := ClaudeFolderTrust(context.Background(), f.cfg(), f.screen, reply); err != nil {
+			t.Errorf("%s: %v", reply, err)
+		}
+		if f.selected != reply || strings.Join(f.keys, " ") != keys {
+			t.Errorf("%s: committed %q with keys %q", reply, f.selected, f.keys)
+		}
+	}
+	// "No, exit" is not on offer here, and is not a synonym: this row keeps
+	// the session running.
+	f := newFakeFolderTrust(t, "approval_claude_folder_trust_v2358_ancestor.txt")
+	if err := ClaudeFolderTrust(context.Background(), f.cfg(), f.screen, "No, exit"); err == nil || len(f.keys) != 0 {
+		t.Errorf("an unoffered label was answered: err=%v keys=%q", err, f.keys)
 	}
 }
 

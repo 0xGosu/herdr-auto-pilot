@@ -191,3 +191,60 @@ func TestClaudeFolderTrustRowsAndIdentity(t *testing.T) {
 		}
 	}
 }
+
+// Claude Code 2.1.358 redrew the dialog. Unread, it escalated as unclassifiable
+// and the operator's "Yes" was typed as text, whose Enter committed the "No" row.
+func TestClaudeFolderTrustParsesTheV2358Dialog(t *testing.T) {
+	for name, want := range map[string]struct{ folder, options, note string }{
+		"approval_claude_folder_trust_v2358.txt": {
+			folder: "/var/tmp/hap-probe-18CT", options: "No, exit|Yes, I trust this folder",
+			note: "Files here can run code without asking."},
+		"approval_claude_folder_trust_v2358_ancestor.txt": {
+			folder:  "/var/tmp/hap-probe-37Bx",
+			options: "No, continue without its permissions|Yes, I trust this folder",
+			note: "An earlier Yes doesn't cover it. Yes lets it pre-approve tools, add folders and run header commands. " +
+				"Files here can run code without asking."},
+	} {
+		f, ok := ClaudeFolderTrust(readTrustFixture(t, name))
+		if !ok {
+			t.Errorf("%s: not recognised", name)
+			continue
+		}
+		if f.Folder != want.folder || f.Note != want.note || !f.Unlisted || f.Caret != 0 {
+			t.Errorf("%s: parsed %+v", name, f)
+		}
+		if got := strings.Join(f.OptionLabels(), "|"); got != want.options {
+			t.Errorf("%s: options = %q", name, got)
+		}
+		if row, ok := f.Row("Yes, I trust this folder"); !ok || row != 1 {
+			t.Errorf("%s: trust row = %d, %v", name, row, ok)
+		}
+		// This layout never says what the folder pre-approves, so the summary
+		// must not claim it pre-approves nothing.
+		s := f.Summary("")
+		if !strings.Contains(s, want.folder) || !strings.Contains(s, want.note) ||
+			!strings.Contains(s, "does not show") || strings.Contains(s, "pre-approves nothing") {
+			t.Errorf("%s: summary = %q", name, s)
+		}
+	}
+	plain, _ := ClaudeFolderTrust(readTrustFixture(t, "approval_claude_folder_trust_v2358.txt"))
+	other := plain
+	other.Note = "An earlier Yes doesn't cover it."
+	if plain.SameAs(other) {
+		t.Error("a dialog with different text read as the same one")
+	}
+}
+
+// A capture stripped of its blank lines must not fold the body into the path.
+func TestClaudeFolderTrustV2358WithoutBlankLines(t *testing.T) {
+	var kept []string
+	for _, l := range strings.Split(readTrustFixture(t, "approval_claude_folder_trust_v2358_ancestor.txt"), "\n") {
+		if strings.TrimSpace(l) != "" {
+			kept = append(kept, l)
+		}
+	}
+	f, ok := ClaudeFolderTrust(strings.Join(kept, "\n"))
+	if !ok || f.Folder != "/var/tmp/hap-probe-37Bx" || len(f.Options) != 2 {
+		t.Fatalf("parsed %+v (%v)", f, ok)
+	}
+}
