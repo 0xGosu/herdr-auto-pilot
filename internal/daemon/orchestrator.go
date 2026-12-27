@@ -143,7 +143,7 @@ Then do nothing at all — no surveys, no polling, no herdr reads, no hap comman
 2. Re-survey the herd: ` + "`hap status`" + `, ` + "`hap agents`" + `, ` + "`hap escalations`" + `.
 3. Stop any Monitor still running on ` + "`hap stream orchestrator`" + ` with the TaskStop tool, then arm a FRESH one — without ` + "`--resume`" + `: your survey already covers what happened while you were dormant, and replaying it only costs tokens. When it expires, re-arm with ` + "`--resume <last seq>`" + ` as usual.
 4. Re-create the hourly health check with the CronCreate tool, unless CronList shows it is still there.
-5. If ` + "`hap status`" + ` has a ` + "`chat:`" + ` line, find your agents' channels with ` + "`hap chat channel list`" + ` and read each (` + "`hap chat channel read \"#<name>\" --limit 50`" + `). Mentions of ` + "`@orchestrator@<machine>`" + ` waited while you were dormant.
+5. If ` + "`hap status`" + ` has a ` + "`chat:`" + ` line, find your agents' channels with ` + "`hap chat channel list`" + ` and read each (` + "`hap chat channel read \"#<name>\"`" + `). Mentions of ` + "`@orchestrator@<machine>`" + ` waited while you were dormant.
 Run every ` + "`hap`" + ` command with ` + "`HAP_ACTOR=orchestrator`" + ` prefixed on its command line, the Monitor and the cron's included; if ` + "`hap`" + ` is not on your PATH, use {self} in its place. Then report the herd's state in a few lines.`
 
 	// orchestratorNudgeAttempts bounds failed SENDS toward one dormancy state,
