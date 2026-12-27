@@ -8,6 +8,11 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.93
+
+- Changed `hap chat channel read` to show the newest 10 messages by default instead of 50; when the channel has more, the first line says how many
+- Added `--offset N` to `hap chat channel read` to page back through a channel; the command for the next page is printed at the end
+
 ## 0.9.92
 
 - Fixed Claude Code 2.1.358's folder-trust dialog: resolving with "Yes, I trust this folder" now selects that row instead of committing "No" while hap reported success
