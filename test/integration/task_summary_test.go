@@ -120,13 +120,14 @@ type testDaemon struct {
 	ControlPath string
 }
 
-// newTestDaemon wires a real daemon.Daemon to a real Herdr adapter (for
-// actual pane I/O against the caller's scratch pane) and an isolated event
-// source + LLM stub (so the pipeline never touches any other real pane).
-func newTestDaemon(t *testing.T, cli *herdr.CLI, cfgTOML string) *testDaemon {
+// newTestDaemon wires a real daemon.Daemon to a real Herdr adapter limited to the
+// caller's scratch pane (onePane) and an isolated event source + LLM stub. The
+// event source alone does not isolate it: the daemon's reconcile and its sweeps
+// LIST the agents, and herdr is the operator's.
+func newTestDaemon(t *testing.T, cli *herdr.CLI, pane, cfgTOML string) *testDaemon {
 	t.Helper()
 	llm := &capturingLLM{}
-	h := newTestDaemonWithLLM(t, cli, cfgTOML, func(*store.Store) ports.LLMPort { return llm })
+	h := newTestDaemonWithLLM(t, cli, pane, cfgTOML, func(*store.Store) ports.LLMPort { return llm })
 	h.LLM = llm
 	return h
 }
@@ -134,7 +135,7 @@ func newTestDaemon(t *testing.T, cli *herdr.CLI, cfgTOML string) *testDaemon {
 // newTestDaemonWithLLM is newTestDaemon with the LLM port built by newLLM, which
 // is handed the daemon's store (a consult must stage its decision there, as the
 // real CLI's submit_decision does). testDaemon.LLM is left nil.
-func newTestDaemonWithLLM(t *testing.T, cli *herdr.CLI, cfgTOML string,
+func newTestDaemonWithLLM(t *testing.T, cli *herdr.CLI, pane, cfgTOML string,
 	newLLM func(*store.Store) ports.LLMPort) *testDaemon {
 	t.Helper()
 	dir := t.TempDir()
@@ -160,7 +161,7 @@ func newTestDaemonWithLLM(t *testing.T, cli *herdr.CLI, cfgTOML string,
 		ConfigPath:        cfgPath,
 		ControlSocketPath: ctlPath,
 		Store:             st,
-		Herdr:             cli,
+		Herdr:             onePane{cli, pane},
 		Events:            events,
 		LLM:               llm,
 		StateDir:          dir,
@@ -213,8 +214,7 @@ func (h *testDaemon) App() *frontend.App {
 
 // runDaemon starts d.Run in a goroutine and registers cleanup that cancels
 // ctx and waits for Run to actually return — so a slower reconcile-driven
-// goroutine (processing the OTHER real panes on the shared herdr instance)
-// never races the store's Close in a later t.Cleanup.
+// goroutine never races the store's Close in a later t.Cleanup.
 func runDaemon(t *testing.T, ctx context.Context, cancel context.CancelFunc, d *daemon.Daemon) {
 	t.Helper()
 	done := make(chan struct{})
@@ -284,7 +284,7 @@ func TestRealConsultContextTaskSourceSummary(t *testing.T) {
 	// The review is opt-in, and this test exists to exercise its context.
 	cfgTOML := fmt.Sprintf("[[task_sources]]\nagent = %q\npath = %q\n"+
 		"enable_llm_review_before_auto_send = true\n", pane, taskFile)
-	h := newTestDaemon(t, cli, cfgTOML)
+	h := newTestDaemon(t, cli, pane, cfgTOML)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, ctx, cancel, h.Daemon)
@@ -362,7 +362,7 @@ func TestRealIdleUnlearnedSignatureConsultsInsteadOfReviewing(t *testing.T) {
 	// The review is opted IN, so a fork upstream of Decide would fire here.
 	cfgTOML := fmt.Sprintf("[[task_sources]]\nagent = %q\npath = %q\n"+
 		"enable_llm_review_before_auto_send = true\n", pane, taskFile)
-	h := newTestDaemon(t, cli, cfgTOML)
+	h := newTestDaemon(t, cli, pane, cfgTOML)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, ctx, cancel, h.Daemon)

@@ -100,6 +100,48 @@ func TestMultiTabFormReportedDoneIsSweptAndAnswered(t *testing.T) {
 	}
 }
 
+// Walking a form that mixes checkbox and plain tabs flips herdr's status, and
+// the event can arrive after the walk: it must not start another one. Seen live
+// as a walk per second, for as long as the form stood.
+func TestASweepIsNotRestartedByTheStatusChangeItCaused(t *testing.T) {
+	h := newHarness(t, "")
+	h.herdr.setFrames(mcqCheckboxFirstFrames)
+	push := func(at time.Time) {
+		tr := domain.AgentTransition{AgentID: "agent-echo", PaneID: "agent-echo", AgentType: "claude",
+			Status: "done", At: at}
+		h.herdr.observeTransition(tr)
+		h.events.ch <- tr
+	}
+	audits := func() int {
+		rows, err := h.raw.AuditLog(context.Background(), 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	push(time.Now())
+	waitFor(t, 10*time.Second, func() bool { return audits() == 1 })
+	walked := len(h.herdr.keysSent())
+	if walked == 0 {
+		t.Fatal("setup: the form was not swept")
+	}
+
+	for range 3 {
+		push(time.Now())
+	}
+	time.Sleep(time.Second) // a second walk would have pressed by now
+	if n := len(h.herdr.keysSent()); n != walked {
+		t.Errorf("the echo pressed %d more keys", n-walked)
+	}
+	if n := audits(); n != 1 {
+		t.Errorf("%d audit rows, want 1", n)
+	}
+
+	// Control: an event past the window is news, and walks the form again.
+	push(time.Now().Add(2 * sweepEchoWindow))
+	waitFor(t, 10*time.Second, func() bool { return len(h.herdr.keysSent()) > walked })
+}
+
 func TestComposerRefusalDuringAClaudeQuestion(t *testing.T) {
 	h := newHarness(t, "")
 	h.herdr.setPane(claudeQuestionPane(t, "choice_claude_mcq_tabs_checkbox_first.txt"))

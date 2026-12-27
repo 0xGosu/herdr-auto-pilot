@@ -185,7 +185,7 @@ func raisePagedApprovalQueue(t *testing.T) (*herdr.CLI, string, string) {
 func TestRealClaudePagedApprovalQueueIsFollowed(t *testing.T) {
 	cli, pane, callLog := raisePagedApprovalQueue(t)
 
-	h := newTestDaemon(t, cli, "")
+	h := newTestDaemon(t, cli, pane, "")
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 

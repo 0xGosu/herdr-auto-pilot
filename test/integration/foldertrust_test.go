@@ -46,21 +46,39 @@ func untrustedDir(t *testing.T, settings string) string {
 	return dir
 }
 
-// startClaudeAtFolderTrust launches claude in dir and waits for the
+// freshClaudeConfig makes a config folder in which Claude has trusted nothing,
+// so a machine whose own ~/.claude.json trusts an ancestor of every folder still
+// draws the first-launch dialog. No login is needed to reach it.
+func freshClaudeConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".claude.json"),
+		[]byte(`{"hasCompletedOnboarding":true,"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// startClaudeAtFolderTrust launches claude in dir (under configDir when set) and waits for the
 // folder-trust dialog, returning the pane and the dialog's capture. Detection
 // is by text, not by the parser under test, so a parser regression FAILS the
 // case instead of skipping it.
-func startClaudeAtFolderTrust(t *testing.T, cli *herdr.CLI, dir string) (string, string) {
+func startClaudeAtFolderTrust(t *testing.T, cli *herdr.CLI, dir, configDir string) (string, string) {
 	t.Helper()
 	name := sanitizeAgentName(t.Name())
 	pane := newScratchPane(t, dir, name)
+	if configDir != "" {
+		runHerdr(t, "pane", "run", pane, "export CLAUDE_CONFIG_DIR='"+configDir+"'; echo config-$((1+1))-set")
+		waitForPaneText(t, cli, pane, "config-2-set")
+	}
 	startAgentInPane(t, pane, name, "claude", "--", "--model", claudeModel(), "--permission-mode", "default")
 	quietOperatorDaemon(t, pane)
 	deadline := time.Now().Add(40 * time.Second)
 	var content string
 	for time.Now().Before(deadline) {
 		content, _ = cli.ReadPaneVisible(context.Background(), pane, 60)
-		if strings.Contains(content, "Yes, I trust this folder") && strings.Contains(content, "Enter to confirm") {
+		if strings.Contains(content, "Yes, I trust this folder") &&
+			strings.Contains(strings.ToLower(content), "enter to confirm") {
 			time.Sleep(time.Second) // let the frame finish drawing
 			content, _ = cli.ReadPaneVisible(context.Background(), pane, 60)
 			return pane, content
@@ -116,10 +134,11 @@ const folderTrustSettings = `{"permissions":{"allow":["mcp__hapitest","Skill"],"
 // pre-approves tools and adds a directory, and proves the whole path:
 //
 //   - herdr reports it blocked, and the classifier reads it as an approval;
-//   - a real daemon escalates it as [folder_trust], naming the folder, the
-//     permissions and the directory, with nothing pressed;
+//   - a real daemon escalates it as [folder_trust], naming the folder and — from
+//     a build that lists them — the permissions and the directory, with nothing
+//     pressed;
 //   - a one-key confirm is refused;
-//   - the operator's resolve BY LABEL walks the caret (it starts on "No, exit")
+//   - the operator's resolve BY LABEL walks the caret (it starts on the "No" row)
 //     and trusts the folder, leaving claude at its prompt.
 //
 // It writes a trust entry for the temporary folder to ~/.claude.json, as any
@@ -128,7 +147,7 @@ func TestRealClaudeFolderTrustIsEscalatedAndAnsweredByLabel(t *testing.T) {
 	requireClaude(t)
 	cli := herdr.NewCLI()
 	dir := untrustedDir(t, folderTrustSettings)
-	pane, content := startClaudeAtFolderTrust(t, cli, dir)
+	pane, content := startClaudeAtFolderTrust(t, cli, dir, "")
 	ctx := context.Background()
 
 	status := herdrStatus(t, cli, pane)
@@ -141,7 +160,7 @@ func TestRealClaudeFolderTrustIsEscalatedAndAnsweredByLabel(t *testing.T) {
 			s.Type, s.PermissionVerb, status, content)
 	}
 
-	h := newTestDaemon(t, cli, "")
+	h := newTestDaemon(t, cli, pane, "")
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 	h.Events.transitions <- domain.AgentTransition{
@@ -151,7 +170,12 @@ func TestRealClaudeFolderTrustIsEscalatedAndAnsweredByLabel(t *testing.T) {
 	if reason, _ := domain.EscalationReason(rec.Rationale); reason != domain.ReasonFolderTrust {
 		t.Fatalf("escalated as %q, want folder_trust: %s", reason, rec.Rationale)
 	}
-	for _, want := range []string{dir, "mcp__hapitest", "Skill", "/var/tmp/hap-itest-extra/"} {
+	wants := []string{dir, "mcp__hapitest", "Skill", "/var/tmp/hap-itest-extra/"}
+	if form, _ := domain.ClaudeFolderTrust(content); form.Unlisted {
+		// 2.1.358 stopped listing them: the row must say so.
+		wants = []string{dir, "does not show", ".claude/settings.json"}
+	}
+	for _, want := range wants {
 		if !strings.Contains(rec.Rationale, want) {
 			t.Errorf("rationale lacks %q: %s", want, rec.Rationale)
 		}
@@ -181,12 +205,12 @@ func TestRealClaudeFolderTrustIsEscalatedAndAnsweredByLabel(t *testing.T) {
 // TestRealClaudeFolderTrustNoExitEndsTheSession answers the short dialog (no
 // settings) "No, exit" by label through the production deliverer: the row the
 // caret already rests on, committed with Enter alone, and claude quits. It
-// leaves no trust entry behind.
+// runs under a config folder of its own, so it leaves nothing behind.
 func TestRealClaudeFolderTrustNoExitEndsTheSession(t *testing.T) {
 	requireClaude(t)
 	cli := herdr.NewCLI()
 	dir := untrustedDir(t, "")
-	pane, content := startClaudeAtFolderTrust(t, cli, dir)
+	pane, content := startClaudeAtFolderTrust(t, cli, dir, freshClaudeConfig(t))
 	ctx := context.Background()
 
 	form, ok := domain.ClaudeFolderTrust(content)
@@ -263,7 +287,7 @@ func TestRealAgyTrustPromptIsOperatorOnly(t *testing.T) {
 			s.Type, s.PermissionVerb, status, content)
 	}
 
-	h := newTestDaemon(t, cli, "")
+	h := newTestDaemon(t, cli, pane, "")
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 	h.Events.transitions <- domain.AgentTransition{

@@ -33,6 +33,39 @@ const sweepKeyDelay = 250 * time.Millisecond
 // form identically (a single source of truth — domain.MCQ*).
 const sweepResetKeys = domain.MCQResetKeys
 
+// sweepEchoWindow is how long after a walk over a form's tabs a status event may
+// still be the walk's own doing: herdr needs a moment to read the last tab.
+const sweepEchoWindow = 3 * time.Second
+
+// sweepMark is one finished walk: the first tab as it stood, and the time.
+type sweepMark struct {
+	form string
+	at   time.Time
+}
+
+// noteSwept records a walk that pressed keys, successful or not.
+func (d *Daemon) noteSwept(s domain.Situation, firstFrame string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lastSweep[s.AgentID] = sweepMark{at: d.opt.Clock.Now(),
+		form: domain.ExtractAgentMCQForm(s.MCQKind, firstFrame)}
+}
+
+// sweepEcho reports that tr was raised by hap's own walk over the form that
+// still stands. herdr reports a tab with checkboxes "done" and any other
+// "blocked" (domain.ClaudeQuestionStanding), so walking a mixed form changes the
+// status and the change can arrive after the walk ended. Sweeping again would
+// raise it again: seen live as one walk per second, for as long as the form
+// stood, under the hands of an operator trying to answer it. An event with no
+// time (a reconcile) is never an echo, and a later one sweeps as always.
+func (d *Daemon) sweepEcho(s domain.Situation, tr domain.AgentTransition) bool {
+	d.mu.RLock()
+	last, ok := d.lastSweep[s.AgentID]
+	d.mu.RUnlock()
+	return ok && !tr.At.IsZero() && tr.At.Before(last.at.Add(sweepEchoWindow)) &&
+		domain.ExtractAgentMCQForm(s.MCQKind, s.Content) == last.form
+}
+
 // sweepAllowed re-reads the gates that must veto pane interaction BEFORE
 // any sweep keystroke: kill switch (FR-017), rate pause (FR-019), and the
 // never-auto patterns on the visible content (FR-015). Failing any gate —
@@ -110,6 +143,12 @@ func (d *Daemon) startSweep(ctx context.Context, ks ports.KeystrokeSender,
 
 	if !d.acquirePane(s.AgentID) {
 		slog.Info("pane interaction already in flight; dropping duplicate transition", "agent", s.AgentID)
+		return
+	}
+	// Asked under the claim, so no walk can end between the two checks.
+	if d.sweepEcho(s, tr) {
+		d.releasePane(s.AgentID)
+		slog.Info("dropping a status change caused by hap's own tab sweep", "agent", s.AgentID)
 		return
 	}
 
@@ -219,6 +258,8 @@ func (d *Daemon) sweepFrames(ctx context.Context, ks ports.KeystrokeSender,
 	}
 
 	if moved {
+		// Deferred: the reset below presses keys too.
+		defer func() { d.noteSwept(s, frames[0]) }()
 		if s.MCQKind == domain.MCQCodexQuestions {
 			if err := d.resetCodexForm(ctx, ks, s.PaneID, answerCount); err != nil {
 				return s, err

@@ -535,6 +535,9 @@ type Daemon struct {
 	// sweepInFlight dedupes the one live multi-tab form sweep per agent
 	// (guarded by mu); outcomes return through sweepResults.
 	sweepInFlight map[string]bool
+	// lastSweep is the form each agent's tabs were last walked over, and when
+	// the walk ended (guarded by mu; sweepEcho).
+	lastSweep map[string]sweepMark
 	// claudeSettling counts the off-loop Claude menu settles running per agent
 	// (guarded by mu; runClaudeSettle). A settling pane is busy to acquirePane
 	// and paneBusy, and the unblock self-check waits it out.
@@ -985,6 +988,7 @@ func New(opt Options) (*Daemon, error) {
 		rerankInFlight:            map[string]rerankFlight{},
 		rerankCache:               map[string][]domain.RerankResult{},
 		sweepInFlight:             map[string]bool{},
+		lastSweep:                 map[string]sweepMark{},
 		claudeSettling:            map[string]int{},
 		sessionRenamePushes:       map[string]int{},
 		sessionSyncNoted:          map[string]string{},
@@ -2390,6 +2394,7 @@ func (d *Daemon) resetRecycledPaneState(ctx context.Context, a domain.AgentTrans
 	delete(d.noticeSuppressionNoted, a.AgentID)
 	delete(d.autoTaskClaim, a.AgentID)
 	delete(d.backgroundWork, a.AgentID)
+	delete(d.lastSweep, a.AgentID)
 	d.forgetSessionRenamePushesLocked(a.AgentID)
 	d.mu.Unlock()
 	// The new tenant's mode is news even when it matches the old one's.

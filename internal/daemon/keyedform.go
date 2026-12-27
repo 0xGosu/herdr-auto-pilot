@@ -145,7 +145,7 @@ var errClaudeFolderTrust = errors.New("the Claude folder-trust dialog is standin
 
 // errClaudeQuestion is the same refusal while Claude is asking a question: the
 // text would land in the form's free-text row and its Enter would act on it.
-var errClaudeQuestion = errors.New("Claude is asking a question on screen, so typed text " +
+var errClaudeQuestion = errors.New("a Claude question is on screen, so typed text " +
 	"would be entered into its form instead of the composer")
 
 // replyRefusal is composerRefusal for a send that may BE the answer to a

@@ -286,7 +286,7 @@ func refuseClaudeQuestion(req Request, pane string, rerr error) error {
 			"answer it in the agent's pane — nothing was delivered", ErrReplyWithheld)
 	}
 	if !domain.AnswersAPrompt(req.SituationType) && domain.ClaudeQuestionStanding(pane) {
-		return fmt.Errorf("Claude is asking a question on screen, which this reply was not decided for; nothing was delivered")
+		return fmt.Errorf("a Claude question is on screen, which this reply was not decided for; nothing was delivered")
 	}
 	return nil
 }

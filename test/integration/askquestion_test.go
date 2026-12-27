@@ -51,7 +51,6 @@ func TestRealClaudeQueuedQuestionsAreAnsweredOneAtATime(t *testing.T) {
 	}
 	cli := herdr.NewCLI()
 	pane := startClaudeAgent(t, cli, t.TempDir())
-	quietOperatorDaemon(t, pane)
 	ctx := context.Background()
 
 	prompt := "In ONE message, call the AskUserQuestion tool TWICE in parallel (two separate tool calls, each " +
@@ -78,7 +77,7 @@ func TestRealClaudeQueuedQuestionsAreAnsweredOneAtATime(t *testing.T) {
 		t.Skipf("claude did not draw the plain single-question form first; nothing to assert.\npane:\n%s", content)
 	}
 
-	h := newTestDaemon(t, cli, "")
+	h := newTestDaemon(t, cli, pane, "")
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 	// The test daemon gets no herdr events. herdr can report the agent still

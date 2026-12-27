@@ -201,7 +201,7 @@ func TestRealAgyApprovalConfirm(t *testing.T) {
 	}
 	t.Logf("agy approval is up; options=%v", f.Options)
 
-	h := newTestDaemon(t, cli, "")
+	h := newTestDaemon(t, cli, pane, "")
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 	ctx := context.Background()
@@ -264,7 +264,7 @@ func TestRealAgyChoiceConfirm(t *testing.T) {
 		t.Skipf("agy offered %v, not the options asked for; nothing to assert", f.Options)
 	}
 
-	h := newTestDaemon(t, cli, "")
+	h := newTestDaemon(t, cli, pane, "")
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 	ctx := context.Background()
@@ -319,7 +319,7 @@ func TestRealAgyTaskHandout(t *testing.T) {
 	}
 	cfgTOML := fmt.Sprintf("[[task_sources]]\nagent = %q\npath = %q\nnext_task_template = \"{next_task_content}\"\n",
 		pane, taskFile)
-	h := newTestDaemon(t, cli, cfgTOML)
+	h := newTestDaemon(t, cli, pane, cfgTOML)
 	dctx, cancel := context.WithCancel(context.Background())
 	runDaemon(t, dctx, cancel, h.Daemon)
 	publishLiveRoster(t, h.Store, cli)
