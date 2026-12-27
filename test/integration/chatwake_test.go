@@ -19,24 +19,6 @@ import (
 	"github.com/0xGosu/herdr-auto-pilot/internal/testutil"
 )
 
-// onePane is the real adapter with every other pane hidden from the listing, so
-// a daemon with automation on cannot reach the operator's own agents.
-type onePane struct {
-	*herdr.CLI
-	pane string
-}
-
-func (o onePane) ListAgents(ctx context.Context) ([]domain.AgentTransition, error) {
-	all, err := o.CLI.ListAgents(ctx)
-	var mine []domain.AgentTransition
-	for _, a := range all {
-		if a.PaneID == o.pane {
-			mine = append(mine, a)
-		}
-	}
-	return mine, err
-}
-
 // TestRealClaudeChatMentionWake proves on a live Claude what the unit suite
 // fakes: the composer check passes on a real idle screen, and the wake line is
 // submitted as a prompt.
@@ -48,13 +30,12 @@ func TestRealClaudeChatMentionWake(t *testing.T) {
 	cli := herdr.NewCLI()
 	since := time.Now()
 	// HAP_ITEST_CLAUDE_CWD names a folder Claude already trusts, for a Claude
-	// whose trust dialog startClaudeAgent cannot answer (2.1.357 redrew it).
+	// whose trust dialog startClaudeAgent cannot answer.
 	cwd := os.Getenv("HAP_ITEST_CLAUDE_CWD")
 	if cwd == "" {
 		cwd = t.TempDir()
 	}
 	pane := startClaudeAgent(t, cli, cwd)
-	quietOperatorDaemon(t, pane)
 	waitForAgentIdle(t, cli, pane)
 	agents, err := (onePane{cli, pane}).ListAgents(t.Context())
 	if err != nil || len(agents) != 1 {

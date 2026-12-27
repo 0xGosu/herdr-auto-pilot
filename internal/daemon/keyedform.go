@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
@@ -142,11 +143,27 @@ func (d *Daemon) agyComposerRefusal(ctx context.Context, paneID string) error {
 var errClaudeFolderTrust = errors.New("the Claude folder-trust dialog is standing, so typed text " +
 	"would be ignored and its Enter would commit the row under the caret")
 
+// errClaudeQuestion is the same refusal while Claude is asking a question: the
+// text would land in the form's free-text row and its Enter would act on it.
+var errClaudeQuestion = errors.New("a Claude question is on screen, so typed text " +
+	"would be entered into its form instead of the composer")
+
+// replyRefusal is composerRefusal for a send that may BE the answer to a
+// standing question (domain.AnswersAPrompt): it is delivered into the form it
+// was decided on, and its own delivery path verifies that form.
+func (d *Daemon) replyRefusal(ctx context.Context, paneID, agentType string, sitType domain.SituationType) error {
+	err := d.composerRefusal(ctx, paneID, agentType)
+	if domain.AnswersAPrompt(sitType) && errors.Is(err, errClaudeQuestion) {
+		return nil
+	}
+	return err
+}
+
 // composerRefusal refuses when the agent's composer is not free for typed
-// text: Claude's folder-trust dialog is standing over it
-// (errClaudeFolderTrust), or a human has a half-written message in it
-// (errOperatorTyping). Both checks share ONE visible read, so asking costs the
-// select loop no extra herdr shell-out.
+// text: Claude's folder-trust dialog (errClaudeFolderTrust) or a question
+// (errClaudeQuestion) is standing over it, or a human has a half-written
+// message in it (errOperatorTyping). The checks share ONE visible read, so
+// asking costs the select loop no extra herdr shell-out.
 //
 // It reads `--source visible` for the reason agyComposerRefusal does: the
 // classification capture is a CONSUMING delta that routinely shows no footer,
@@ -158,8 +175,9 @@ var errClaudeFolderTrust = errors.New("the Claude folder-trust dialog is standin
 // one looks for a human or a dialog, and every non-claude, non-agy agent plus
 // every capture with no footer answers UNKNOWN for the human, so refusing on
 // unknown would withhold nearly every hand-out from every agent. It withholds
-// only on proof. (The dialog is also refused upstream: the classifier reads it
-// as an approval, never idle, so no hand-out is decided for it.)
+// only on proof. (The dialog and the question are also refused upstream: the
+// classifier never reads either as idle, so no hand-out is decided for them —
+// but it reads an earlier capture than this one.)
 func (d *Daemon) composerRefusal(ctx context.Context, paneID, agentType string) error {
 	// agy is SUBSUMED, not exempt: every agy send path already calls
 	// agyComposerRefusal, and AgyComposerReady proves the caret line is a bare
@@ -177,6 +195,9 @@ func (d *Daemon) composerRefusal(ctx context.Context, paneID, agentType string) 
 	}
 	if domain.ClaudeFolderTrustStanding(agentType, pane) {
 		return errClaudeFolderTrust
+	}
+	if strings.EqualFold(agentType, "claude") && domain.ClaudeQuestionStanding(pane) {
+		return errClaudeQuestion
 	}
 	if typing, known := domain.OperatorTyping(agentType, pane); known && typing {
 		return errOperatorTyping

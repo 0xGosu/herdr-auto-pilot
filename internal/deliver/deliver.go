@@ -186,6 +186,15 @@ func Deliver(ctx context.Context, c Config, req Request) error {
 		return err
 	}
 
+	// A Claude question takes keys, and only a reply decided on a form hap can
+	// drive has a deliverer below. Anything else sent here is typed text: it lands in
+	// the form's free-text row, while the send reports success.
+	if strings.EqualFold(req.AgentType, "claude") {
+		if err := refuseClaudeQuestion(req, pane, rerr); err != nil {
+			return err
+		}
+	}
+
 	// A per-tab answer series ("1 2 1", or "1 1,3 2" when a tab is multi-
 	// select) answers a multi-tab question form: one keystroke group per tab,
 	// Submit included — sent as literal text it would land in the first
@@ -259,10 +268,28 @@ func Deliver(ctx context.Context, c Config, req Request) error {
 }
 
 // ErrReplyWithheld marks a reply refused as a verdict about the agent's FORM
-// rather than a delivery fault — today, an agy question answered with its
-// free-text Write-in row (domain.ErrAgyNotAnswerable). A retry is refused the
+// rather than a delivery fault — an agy question answered with its free-text
+// Write-in row (domain.ErrAgyNotAnswerable), or a Claude question with
+// checkboxes and no tabs (domain.ClaudeQuestionUnanswerable). A retry is refused the
 // same way, so callers must not spend a retry budget on it.
 var ErrReplyWithheld = errors.New("hap cannot answer this agent's form")
+
+// refuseClaudeQuestion refuses a reply that would be typed into a standing
+// AskUserQuestion form (domain.ClaudeQuestionStanding), nil when it would not.
+func refuseClaudeQuestion(req Request, pane string, rerr error) error {
+	if rerr != nil {
+		// Unreadable: only the decision's own capture can prove a form stands.
+		pane = req.PaneExcerpt
+	}
+	if domain.ClaudeQuestionUnanswerable(pane) {
+		return fmt.Errorf("%w: Claude is asking one question with checkboxes, which takes no typed reply; "+
+			"answer it in the agent's pane — nothing was delivered", ErrReplyWithheld)
+	}
+	if !domain.AnswersAPrompt(req.SituationType) && domain.ClaudeQuestionStanding(pane) {
+		return fmt.Errorf("a Claude question is on screen, which this reply was not decided for; nothing was delivered")
+	}
+	return nil
+}
 
 // deliverAgy answers an agy approval or question with verified keystrokes
 // (mcqdeliver.Agy). There is no keystroke-less fallback: every agy form needs

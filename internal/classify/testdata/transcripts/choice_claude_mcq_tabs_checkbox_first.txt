@@ -1,0 +1,56 @@
+❯ Call AskUserQuestion once with two questions and no previews: (1) header Colors, "Which colors?", multiSelect true, options Red, Green and Blue; (2) header
+  Shape, "Which shape?", single-select, options Circle and Square.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colors   Shape   Submit
+
+  Which colors?
+  ❯ 1. [ ] Red
+           Red
+    2. [ ] Green
+           Green
+    3. [ ] Blue
+           Blue
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel

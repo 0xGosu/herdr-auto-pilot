@@ -61,7 +61,7 @@ func TestRealClaudeLLMPromotedPagedApprovalApprovesOneRequestPerAnswer(t *testin
 
 	const cfg = "[llm]\ncommand = [\"fake\"]\nauto_act_confidence_threshold = 50\ntimeout_seconds = 5\n" +
 		"[limits]\nmax_auto_prompts_per_minute = 100\nmax_consecutive_auto_prompts = 100\n"
-	h := newTestDaemonWithLLM(t, cli, cfg, func(st *store.Store) ports.LLMPort {
+	h := newTestDaemonWithLLM(t, cli, pane, cfg, func(st *store.Store) ports.LLMPort {
 		return &scriptedLLM{st: st, pane: pane}
 	})
 	dctx, cancel := context.WithCancel(context.Background())

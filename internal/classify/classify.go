@@ -140,8 +140,15 @@ func (c *Classifier) Classify(agentType, agentStatus, pane string) domain.Situat
 	s := domain.Situation{AgentType: agentType, Content: pane, Type: domain.SituationUnclassifiable}
 	codexPlanApproval := strings.EqualFold(agentType, "codex") && domain.CodexPlanApprovalForm(pane)
 	codexRateLimit := strings.EqualFold(agentType, "codex") && domain.CodexRateLimitForm(pane)
-	claudeRemoteEnv, claudeFolderTrust := false, false
+	claudeRemoteEnv, claudeFolderTrust, claudeCheckbox := false, false, false
 	if strings.EqualFold(agentType, "claude") {
+		// A question hap cannot answer: unclassifiable at EVERY status, ahead of
+		// every rule, so it escalates with no keystroke. herdr reports it done,
+		// and the idle verdict would get a task typed into it.
+		if domain.ClaudeQuestionUnanswerable(pane) {
+			return s
+		}
+		claudeCheckbox = domain.ClaudeCheckboxFocused(pane)
 		_, claudeRemoteEnv = domain.ClaudeRemoteEnvForm(pane)
 		_, claudeFolderTrust = domain.ClaudeFolderTrust(pane)
 	}
@@ -251,13 +258,18 @@ func (c *Classifier) Classify(agentType, agentStatus, pane string) domain.Situat
 		// hand-out into it — and Enter commits the row under the caret.
 		claudeFolderTrustParked := r.situation == domain.SituationApproval && claudeFolderTrust &&
 			(agentStatus == "idle" || agentStatus == "done")
+		// herdr reports a multi-tab question with a checkbox focused as done
+		// (domain.ClaudeQuestionStanding), so that form is a choice at these
+		// statuses too. Any other question herdr reports blocked.
+		claudeCheckboxParked := r.situation == domain.SituationChoice && claudeCheckbox &&
+			(agentStatus == "idle" || agentStatus == "done")
 		// Every agy form is parked at idle/done (verified live, agy 1.2.1 on
 		// herdr 0.8.2). Same statuses as above; working stays excluded.
 		agyParked := ((r.situation == domain.SituationApproval && agyApproval) ||
 			(r.situation == domain.SituationChoice && agyChoice)) &&
 			(agentStatus == "idle" || agentStatus == "done")
 		if (r.situation == domain.SituationApproval || r.situation == domain.SituationChoice) && !blocked &&
-			!codexPlanParked && !claudeRemoteEnvParked && !claudeFolderTrustParked && !agyParked {
+			!codexPlanParked && !claudeRemoteEnvParked && !claudeFolderTrustParked && !claudeCheckboxParked && !agyParked {
 			continue
 		}
 		s.Type = r.situation

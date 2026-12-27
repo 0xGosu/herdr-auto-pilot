@@ -1,0 +1,12 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /var/tmp/hap-probe-37Bx
+
+ An earlier Yes doesn't cover it. Yes lets it pre-approve tools, add folders and run header commands.
+ Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+
+ ❯ No, continue without its permissions
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel

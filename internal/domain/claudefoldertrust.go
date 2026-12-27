@@ -36,6 +36,29 @@ import (
 // here (verified with a folder carrying all three), and truncates a long
 // permission list to "…, and N more".
 //
+// Claude Code redrew it by 2.1.358 (verified live there on herdr 0.9.5,
+// fixtures approval_claude_folder_trust_v2358*.txt):
+//
+//	Trust this folder?
+//
+//	/var/tmp/hap-trust-short-e6S7
+//
+//	An earlier Yes doesn't cover it. Yes lets it pre-approve tools, add folders and run header commands.
+//	Files here can run code without asking. Learn more: https://…
+//
+//	❯ No, continue without its permissions
+//	  Yes, I trust this folder
+//
+//	enter to confirm · esc to cancel
+//
+// The path moved BELOW the question, the key hints are lowercase, and the ⚠
+// blocks are gone: nothing on screen says what the folder's settings
+// pre-approve, or even that it has any. The "An earlier Yes" sentence and the
+// "No, continue without its permissions" row (Claude then runs, untrusted)
+// appear when an ancestor folder is already trusted and this one carries
+// settings; anywhere else the row is "No, exit" and only the "Files here"
+// sentence is drawn, even for a folder WITH settings.
+//
 // The rows are UNNUMBERED: the caret moves with the arrow keys and Enter
 // commits the row under it, so no digit maps onto this form. The caret starts
 // on "No, exit" in 2.1.301 but started on the trust row in 2.1.206, so a reply
@@ -46,11 +69,17 @@ var (
 	// End-of-text anchor, like the remote-environment picker's: a live dialog
 	// is the bottom of the capture, so a copy narrated in scrollback can never
 	// read as standing. Older builds said "Esc to exit".
-	claudeTrustFooterRE = regexp.MustCompile(`^\s*Enter to confirm\s*·\s*Esc to (?:cancel|exit)\s*$`)
+	claudeTrustFooterRE = regexp.MustCompile(`(?i)^\s*Enter to confirm\s*·\s*Esc to (?:cancel|exit)\s*$`)
 	// The question's first words survive any pane width (it wraps after them).
 	// The older "Do you trust the files in this folder?" wording is accepted
 	// too: the option-row requirement below is what proves the form.
-	claudeTrustQuestionRE  = regexp.MustCompile(`^\s*(?:Quick safety check:|Do you trust the files in this folder\?)`)
+	claudeTrustQuestionRE = regexp.MustCompile(`^\s*(?:Quick safety check:|Do you trust the files in this folder\?|Trust this folder\?\s*$)`)
+	// The 2.1.358 heading, which draws the path under it instead of above.
+	claudeTrustHeadingRE = regexp.MustCompile(`^\s*Trust this folder\?\s*$`)
+	// The first sentence of that layout's body: it ends the path when a capture
+	// lost the blank line between them.
+	claudeTrustBodyRE      = regexp.MustCompile(`^\s*(?:An earlier Yes|Files here)\b`)
+	claudeTrustLearnRE     = regexp.MustCompile(`\s*Learn more:.*$`)
 	claudeTrustWorkspaceRE = regexp.MustCompile(`^\s*Accessing workspace:\s*$`)
 	// An option row: the caret or its indent, an optional "N." an older build
 	// may have drawn, then the label.
@@ -87,6 +116,11 @@ type ClaudeFolderTrustForm struct {
 	// does not reach it (callers fall back to the pane's cwd).
 	Folder   string
 	Warnings []ClaudeFolderTrustWarning
+	// Unlisted is true for the 2.1.358 layout, which never says what the
+	// folder's settings pre-approve; empty Warnings mean "none" only without it.
+	Unlisted bool
+	// Note is that layout's body text, "" on the older one.
+	Note string
 	// Options are the rows in display order, numbered 1..n by POSITION — the
 	// numbers are hap's, not Claude's, and are never pressed as digits.
 	Options []NumberedOption
@@ -138,7 +172,8 @@ func ClaudeFolderTrust(pane string) (ClaudeFolderTrustForm, bool) {
 		}
 		label := m[2]
 		folded := FoldMenuText(label)
-		exitRow = exitRow || strings.HasPrefix(folded, "no, exit") || folded == "no"
+		exitRow = exitRow || strings.HasPrefix(folded, "no, exit") || folded == "no" ||
+			strings.HasPrefix(folded, "no, continue without")
 		trustRow = trustRow || strings.Contains(folded, "trust this folder") || strings.HasPrefix(folded, "yes, proceed")
 		form.Options = append(form.Options, NumberedOption{Number: strconv.Itoa(k + 1), Label: label})
 	}
@@ -158,6 +193,10 @@ func ClaudeFolderTrust(pane string) (ClaudeFolderTrustForm, bool) {
 			break
 		}
 	}
+	if claudeTrustHeadingRE.MatchString(lines[q]) {
+		form.Unlisted = true
+		form.Folder, form.Note = trustFolderBody(lines[q+1 : first])
+	}
 	form.Warnings = trustWarnings(lines[q+1 : first])
 	form.Region = strings.Join(lines[start:], "\n")
 	return form, true
@@ -166,7 +205,7 @@ func ClaudeFolderTrust(pane string) (ClaudeFolderTrustForm, bool) {
 // ClaudeFolderTrustStanding reports whether pane shows Claude's folder-trust
 // dialog on a claude agent — the check every path that TYPES into a pane asks:
 // typed text is ignored there and the Enter that follows commits the row under
-// the caret, which is "No, exit" (ending the session) on current builds and
+// the caret, which is a "No" row (usually ending the session) on current builds and
 // was "Yes, I trust this folder" on older ones.
 func ClaudeFolderTrustStanding(agentType, pane string) bool {
 	if !strings.EqualFold(strings.TrimSpace(agentType), "claude") {
@@ -193,6 +232,21 @@ func trustFolderPath(lines []string) string {
 		parts = append(parts, t)
 	}
 	return strings.Join(parts, "")
+}
+
+// trustFolderBody splits what the 2.1.358 layout draws between its heading and
+// its rows into the path and the explanation under it.
+func trustFolderBody(lines []string) (folder, note string) {
+	i := 0
+	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+		i++
+	}
+	end := i
+	for end < len(lines) && strings.TrimSpace(lines[end]) != "" && !claudeTrustBodyRE.MatchString(lines[end]) {
+		end++
+	}
+	note = strings.Join(strings.Fields(strings.Join(lines[end:], " ")), " ")
+	return trustFolderPath(lines[i:end]), claudeTrustLearnRE.ReplaceAllString(note, "")
 }
 
 // trustWarnings collects the ⚠ blocks between the question and the rows. A
@@ -238,12 +292,12 @@ func trustWarnings(lines []string) []ClaudeFolderTrustWarning {
 }
 
 // SameAs reports whether g is the same standing dialog as f — the same folder,
-// warnings and rows. The caret is not part of it: walking the caret does not
+// text, warnings and rows. The caret is not part of it: walking the caret does not
 // change which dialog stands. The folder is compared only when both captures
 // show it: the classification read is a consuming delta that can start below
 // the "Accessing workspace:" header, and its absence is not a different folder.
 func (f ClaudeFolderTrustForm) SameAs(g ClaudeFolderTrustForm) bool {
-	if !sameFolder(f.Folder, g.Folder) || len(f.Warnings) != len(g.Warnings) || len(f.Options) != len(g.Options) {
+	if !sameFolder(f.Folder, g.Folder) || f.Note != g.Note || len(f.Warnings) != len(g.Warnings) || len(f.Options) != len(g.Options) {
 		return false
 	}
 	for i := range f.Warnings {
@@ -291,6 +345,15 @@ func (f ClaudeFolderTrustForm) Summary(folder string) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Claude asks to trust %s", folder)
+	if f.Unlisted {
+		if f.Note != "" {
+			fmt.Fprintf(&b, ". Claude says: %s", f.Note)
+		}
+		b.WriteString(" Claude does not show which permissions, folders, hooks, env or MCP servers the folder " +
+			"brings: read its .claude/settings.json and .mcp.json first. hap never answers this itself — " +
+			"resolve with the row label")
+		return b.String()
+	}
 	if len(f.Warnings) == 0 {
 		b.WriteString("; its .claude/settings.json pre-approves nothing")
 	}

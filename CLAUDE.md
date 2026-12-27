@@ -44,6 +44,8 @@ go test -tags "integration vectors cpu" ./test/integration/ -v                  
 Traps:
 - A test asserting a CONFIRM runs its own daemon via `testDaemon.App`; an `App` without `DaemonInfo` reads as
   "no daemon". Never point one at the operator's live store (under turso it pushes to their cloud DB).
+- A suite daemon has an empty state but the REAL herdr: give it `onePane` (`newTestDaemon` does), never the plain
+  adapter, and name the pane in every task source. One without both typed its task into the operator's orchestrator.
 - A scratch pane the daemon classifies must SCROLL (`fillViewportSh`): `--source recent` is empty for a pane
   that fits on screen.
 - Wait for content (`waitForPaneText`), never sleep.
@@ -405,13 +407,23 @@ points. **Test traps:** push cases must satisfy `parkedAndSettled` (pin the list
   video only) with a `←/→ to switch` footer on EVERY tab; a one-question form has no tab row (`Ask · Color`,
   no Chat row). Both layouts go through `parseMCQTabHeader` — never test a header glyph directly (a `☐`
   check made every real-Claude MCQ case SKIP). The one-question MULTI-select form (unnumbered `Submit`
-  row) has no deliverer and stays unclassifiable.
+  row) has no deliverer and stays unclassifiable (`domain.ClaudeQuestionUnanswerable`).
+  herdr (0.9.5) reports a question with a CHECKBOX row focused `done`, its Submit row and plain tabs `blocked`. So the
+  classifier takes a multi-tab form at idle/done while a checkbox has focus (`domain.ClaudeCheckboxFocused`), every path
+  that types asks `domain.ClaudeQuestionStanding` (`composerRefusal`; `replyRefusal` for a send that may be the
+  answer), and a sweep's own tab moves raise status events: `sweepEcho` drops them (and the idle poll's, which takes such a form for a parked agent), or the form is swept forever.
+  **Test trap:** `harness.push` sends no `At`, and an event without a time is never an echo.
 - Before herdr 0.8.2 `send-keys shift+tab` sends TAB; hap sends CSI Z (`domain.ShiftTab`) until
   `min_herdr_version` ≥ 0.8.2. Shift+Tab inside a claude modal approves the plan — require
   `domain.ClaudeComposerReady`.
 - Permission mode is readable only from the pane, only positively (`domain.AgentModeFromPane`); the mode
   cycle is per SESSION, so `SetAgentMode` detects a closed rotation.
 - Claude's remote-environment picker reports idle (`domain.ClaudeRemoteEnvForm`).
+- Claude 2.1.358 redrew the folder-trust dialog: path BELOW the heading, lowercase key hints, and NOTHING about what the
+  folder's settings pre-approve, even when it has some (`ClaudeFolderTrustForm.Unlisted`: the summary must not say
+  "nothing"). Under a trusted ancestor it still appears for a folder with settings, and its "No" row is then "No,
+  continue without its permissions", which keeps the session. A clean `CLAUDE_CONFIG_DIR` draws the first-launch
+  dialog on any machine, without a login (`freshClaudeConfig`).
 - Claude's folder-trust dialog (2.1.301, herdr 0.9.1): herdr reports it `blocked` and `agent start`
   refuses with `agent_not_ready`. Unnumbered rows; the caret starts on "No, exit" (it started on the
   trust row in 2.1.206) and Enter commits the caret's row. Claude lists settings.json permissions and

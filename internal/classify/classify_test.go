@@ -27,6 +27,10 @@ func TestGoldenTranscripts(t *testing.T) {
 		"error_codex_usage_limit.txt":    "idle",
 		"error_codex_banner.txt":         "idle",
 		"approval_claude_remote_env.txt": "idle",
+		// herdr 0.9.5 reports a question with a checkbox row focused done
+		// (Claude Code 2.1.358); on its Submit row the same form is blocked.
+		"choice_claude_mcq_tabs_checkbox_first.txt":   "done",
+		"unclassifiable_claude_checkbox_question.txt": "done",
 		// agy: herdr's own status at capture time (docs/designer/agy-support.md).
 		// Every agy modal arrives idle/done — herdr's agy manifest never matches.
 		"approval_agy_artifact_review.txt": "done",
@@ -684,7 +688,8 @@ func TestClaudeRemoteEnvClassifiesApprovalAtParkedStatuses(t *testing.T) {
 func TestClaudeFolderTrustClassifiesApproval(t *testing.T) {
 	c := New(nil)
 	for _, name := range []string{"approval_claude_folder_trust.txt",
-		"approval_claude_folder_trust_settings.txt", "approval_claude_folder_trust_narrow.txt"} {
+		"approval_claude_folder_trust_settings.txt", "approval_claude_folder_trust_narrow.txt",
+		"approval_claude_folder_trust_v2358.txt", "approval_claude_folder_trust_v2358_ancestor.txt"} {
 		data, err := os.ReadFile(filepath.Join("testdata", "transcripts", name))
 		if err != nil {
 			t.Fatal(err)
@@ -697,8 +702,12 @@ func TestClaudeFolderTrustClassifiesApproval(t *testing.T) {
 			if s.PermissionVerb != domain.PermissionVerbClaudeFolderTrust {
 				t.Errorf("%s verb = %q", name, s.PermissionVerb)
 			}
-			if got := strings.Join(s.Options, "|"); got != "No, exit|Yes, I trust this folder" {
-				t.Errorf("%s options = %q", name, got)
+			want := "No, exit|Yes, I trust this folder"
+			if strings.HasSuffix(name, "_ancestor.txt") {
+				want = "No, continue without its permissions|Yes, I trust this folder"
+			}
+			if got := strings.Join(s.Options, "|"); got != want {
+				t.Errorf("%s options = %q, want %q", name, got, want)
 			}
 		}
 		if s := c.Classify("claude", "working", string(data)); s.Type == domain.SituationApproval {
@@ -706,6 +715,38 @@ func TestClaudeFolderTrustClassifiesApproval(t *testing.T) {
 		}
 		if s := c.Classify("codex", "idle", string(data)); s.Type == domain.SituationApproval {
 			t.Errorf("%s: the dialog's structure must stay scoped to claude", name)
+		}
+	}
+}
+
+// herdr reports a Claude question "done" while a checkbox row has focus, so a
+// standing question must never earn the idle verdict: a task would be typed
+// into it. The one with tabs is a choice hap can answer; the one without has no
+// deliverer and escalates at every status.
+func TestClaudeCheckboxQuestionIsNeverIdle(t *testing.T) {
+	c := New(nil)
+	for name, want := range map[string]domain.SituationType{
+		"choice_claude_mcq_tabs_checkbox_first.txt":          domain.SituationChoice,
+		"unclassifiable_claude_checkbox_question.txt":        domain.SituationUnclassifiable,
+		"unclassifiable_claude_checkbox_question_submit.txt": domain.SituationUnclassifiable,
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", "transcripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range []string{"blocked", "idle", "done"} {
+			s := c.Classify("claude", status, string(data))
+			if s.Type != want {
+				t.Errorf("%s at %s = %v, want %v", name, status, s.Type, want)
+			}
+			if want == domain.SituationChoice && s.EffectiveAnswerCount() != 3 {
+				t.Errorf("%s at %s: answers = %d, want 3", name, status, s.EffectiveAnswerCount())
+			}
+		}
+		// Control: the same form left in the scrollback of a finished turn.
+		done := string(data) + "\n● Done.\n\n────────────\n❯ \n────────────\n  ⏸ manual mode on\n"
+		if s := c.Classify("claude", "done", done); s.Type != domain.SituationIdle {
+			t.Errorf("%s in scrollback = %v, want idle", name, s.Type)
 		}
 	}
 }

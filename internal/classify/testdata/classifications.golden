@@ -17,6 +17,8 @@ approval_agy_trust_folder_blocked.txt status=blocked type=approval verb=trust op
 approval_claude_folder_trust.txt status=blocked type=approval verb=trust options=2
 approval_claude_folder_trust_narrow.txt status=blocked type=approval verb=trust options=2
 approval_claude_folder_trust_settings.txt status=blocked type=approval verb=trust options=2
+approval_claude_folder_trust_v2358.txt status=blocked type=approval verb=trust options=2
+approval_claude_folder_trust_v2358_ancestor.txt status=blocked type=approval verb=trust options=2
 approval_claude_plan.txt status=blocked type=approval verb=proceed options=4
 approval_claude_remote_env.txt status=idle type=approval verb=select options=4
 approval_codex_plan.txt status=idle type=approval verb=implement options=3
@@ -30,6 +32,7 @@ choice_agy_mcq_two_q2.txt status=done type=choice verb= options=2
 choice_agy_mcq_two_recent.txt status=done type=choice verb= options=3
 choice_claude_mcq.txt status=blocked type=choice verb= options=5
 choice_claude_mcq_tabs.txt status=blocked type=choice verb= options=5
+choice_claude_mcq_tabs_checkbox_first.txt status=done type=choice verb= options=4
 choice_claude_mcq_tabs_one_question.txt status=blocked type=choice verb= options=6
 choice_claude_mcq_tabs_v2.txt status=blocked type=choice verb= options=3
 choice_codex_mcq.txt status=blocked type=choice verb= options=3
@@ -79,5 +82,7 @@ idle_agy_tray_task.txt status=done type=idle verb= options=0
 idle_claude_chrome.txt status=idle type=idle verb= options=0
 idle_finished.txt status=idle type=idle verb= options=0
 unclassifiable_blocked.txt status=blocked type=unclassifiable verb= options=0
+unclassifiable_claude_checkbox_question.txt status=done type=unclassifiable verb= options=0
+unclassifiable_claude_checkbox_question_submit.txt status=blocked type=unclassifiable verb= options=0
 working_agy_auto.txt status=working type=unclassifiable verb= options=0
 working_agy_spinner.txt status=working type=unclassifiable verb= options=0

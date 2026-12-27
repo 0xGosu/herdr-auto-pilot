@@ -31,7 +31,6 @@ func TestRealClaudeTypedInputArrivesAsTyping(t *testing.T) {
 	cli := herdr.NewCLI()
 	ctx := context.Background()
 	pane := startClaudeAgent(t, cli, t.TempDir())
-	quietOperatorDaemon(t, pane)
 	since := time.Now()
 
 	// Longer than Claude's paste threshold and several lines, so the control is

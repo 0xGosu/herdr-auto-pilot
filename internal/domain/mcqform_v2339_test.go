@@ -159,3 +159,49 @@ func TestV2339HeaderRejectsNarration(t *testing.T) {
 		})
 	}
 }
+
+// ClaudeQuestionStanding is what tells a live question from a finished turn when
+// herdr says "done" over both, so it must read every layout and footer, and
+// nothing that has been answered or belongs to another dialog.
+func TestClaudeQuestionStanding(t *testing.T) {
+	for _, name := range []string{
+		"claude_question_single.txt", "claude_question_single_preview.txt",
+		"claude_v2339_question_single.txt", "claude_v2339_question_single_multiselect.txt",
+		"claude_v2339_multiselect_q1.txt", "claude_v2339_tabs_q1.txt", "claude_v2339_tabs_submit.txt",
+		"mcq_preview_visible_tab1.txt",
+	} {
+		if !ClaudeQuestionStanding(readV2339Fixture(t, name)) {
+			t.Errorf("%s: a standing question was not recognised", name)
+		}
+	}
+	for _, name := range []string{"unclassifiable_claude_checkbox_question.txt",
+		"unclassifiable_claude_checkbox_question_submit.txt"} {
+		pane := readTrustFixture(t, name)
+		if !ClaudeQuestionStanding(pane) || !ClaudeQuestionUnanswerable(pane) {
+			t.Errorf("%s: standing=%v unanswerable=%v, want both", name,
+				ClaudeQuestionStanding(pane), ClaudeQuestionUnanswerable(pane))
+		}
+	}
+	if ClaudeQuestionUnanswerable(readTrustFixture(t, "choice_claude_mcq_tabs_checkbox_first.txt")) {
+		t.Error("a checkbox tab of a multi-tab form has a deliverer")
+	}
+
+	wrapped := "────────────\n  Ask · Shape\n\n  Which?\n  ❯ 1. [ ] Circle\n       Submit\n\n" +
+		"  ↑/↓ to navigate · space to\n  toggle · esc to cancel\n"
+	if !ClaudeQuestionStanding(wrapped) {
+		t.Error("a footer wrapped by a narrow pane was not recognised")
+	}
+
+	for name, pane := range map[string]string{
+		"answered":       readV2339Fixture(t, "claude_question_single_answered.txt"),
+		"remote env":     readTrustFixture(t, "approval_claude_remote_env.txt"),
+		"folder trust":   readTrustFixture(t, "approval_claude_folder_trust_v2358.txt"),
+		"permission":     readV2339Fixture(t, "claude_paged_approval_1of3.txt"),
+		"plan":           readTrustFixture(t, "approval_claude_plan.txt"),
+		"narrated hints": "● The footer reads:\n  ↑/↓ to navigate · space to toggle · esc to cancel\n",
+	} {
+		if ClaudeQuestionStanding(pane) {
+			t.Errorf("%s: read as a standing question", name)
+		}
+	}
+}
