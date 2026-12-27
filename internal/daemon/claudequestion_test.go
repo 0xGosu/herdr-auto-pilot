@@ -119,7 +119,8 @@ func TestASweepIsNotRestartedByTheStatusChangeItCaused(t *testing.T) {
 		}
 		return len(rows)
 	}
-	push(time.Now())
+	raised := time.Now()
+	push(raised)
 	waitFor(t, 10*time.Second, func() bool { return audits() == 1 })
 	walked := len(h.herdr.keysSent())
 	if walked == 0 {
@@ -137,9 +138,63 @@ func TestASweepIsNotRestartedByTheStatusChangeItCaused(t *testing.T) {
 		t.Errorf("%d audit rows, want 1", n)
 	}
 
-	// Control: an event past the window is news, and walks the form again.
+	// Controls: a recapture reusing the event that led to the walk is not its
+	// echo, and an event past the window is news. Both walk the form again.
+	push(raised)
+	waitFor(t, 10*time.Second, func() bool { return audits() == 2 })
+	if n := len(h.herdr.keysSent()); n <= walked {
+		t.Error("a recapture was dropped as an echo")
+	}
+	walked = len(h.herdr.keysSent())
 	push(time.Now().Add(2 * sweepEchoWindow))
 	waitFor(t, 10*time.Second, func() bool { return len(h.herdr.keysSent()) > walked })
+}
+
+// A form herdr reports "done" looks parked to the auto-send poll, on every
+// pass: it must neither walk the tabs again nor hold on to the task.
+func TestTheIdlePollLeavesASweptFormAlone(t *testing.T) {
+	h, taskFile := autoSendFixture(t, "", "- [ ] step one\n", true)
+	h.herdr.setFrames(mcqCheckboxFirstFrames)
+	ctx := context.Background()
+	h.push("agent-form", "done")
+	waitFor(t, 10*time.Second, func() bool {
+		esc, _ := h.raw.PendingEscalations(ctx)
+		return len(esc) == 1 && esc[0].SituationType == domain.SituationChoice
+	})
+	walked := len(h.herdr.keysSent())
+	// Minutes pass before a poll takes the agent for parked: the echo window
+	// must not be what refuses it here.
+	h.daemon.mu.Lock()
+	mark := h.daemon.lastSweep["agent-form"]
+	mark.start, mark.end = mark.start.Add(-10*time.Minute), mark.end.Add(-10*time.Minute)
+	h.daemon.lastSweep["agent-form"] = mark
+	h.daemon.mu.Unlock()
+
+	for pass := range 2 {
+		agents := parkIdle(h, 10*time.Minute, "agent-form")
+		expireRedriveBackoff(h, "agent-form")
+		h.herdr.mu.Lock()
+		reads := len(h.herdr.readAt)
+		h.herdr.mu.Unlock()
+		h.daemon.autoSendIdleTasks(ctx, agents)
+		waitFor(t, 5*time.Second, func() bool { // the poll's capture, and its claim given back
+			h.herdr.mu.Lock()
+			read := len(h.herdr.readAt) > reads
+			h.herdr.mu.Unlock()
+			_, claimed := h.daemon.autoTaskClaimFor("agent-form")
+			return read && !claimed
+		})
+		time.Sleep(300 * time.Millisecond)
+		if n := len(h.herdr.keysSent()); n != walked {
+			t.Fatalf("pass %d pressed %d keys into the form", pass, n-walked)
+		}
+	}
+	if in := h.herdr.sentInputs(); len(in) != 0 {
+		t.Errorf("typed into the form: %v", in)
+	}
+	if got := readTasks(t, taskFile); !strings.Contains(got, "- [ ] step one") {
+		t.Errorf("the task was taken off the list: %q", got)
+	}
 }
 
 func TestComposerRefusalDuringAClaudeQuestion(t *testing.T) {

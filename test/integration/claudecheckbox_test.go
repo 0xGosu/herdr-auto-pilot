@@ -36,7 +36,8 @@ wait:
 				continue wait
 			}
 		}
-		if strings.Contains(strings.ToLower(content), "esc to cancel") {
+		// herdr notices the end of the turn a moment after the form is drawn.
+		if strings.Contains(strings.ToLower(content), "esc to cancel") && herdrStatus(t, cli, pane) != "working" {
 			return content
 		}
 	}

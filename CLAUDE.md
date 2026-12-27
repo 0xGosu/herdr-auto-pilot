@@ -411,7 +411,7 @@ points. **Test traps:** push cases must satisfy `parkedAndSettled` (pin the list
   herdr (0.9.5) reports a question with a CHECKBOX row focused `done`, its Submit row and plain tabs `blocked`. So the
   classifier takes a multi-tab form at idle/done while a checkbox has focus (`domain.ClaudeCheckboxFocused`), every path
   that types asks `domain.ClaudeQuestionStanding` (`composerRefusal`; `replyRefusal` for a send that may be the
-  answer), and a sweep's own tab moves raise status events: `sweepEcho` drops them, or the form is swept forever.
+  answer), and a sweep's own tab moves raise status events: `sweepEcho` drops them (and the idle poll's, which takes such a form for a parked agent), or the form is swept forever.
   **Test trap:** `harness.push` sends no `At`, and an event without a time is never an echo.
 - Before herdr 0.8.2 `send-keys shift+tab` sends TAB; hap sends CSI Z (`domain.ShiftTab`) until
   `min_herdr_version` ≥ 0.8.2. Shift+Tab inside a claude modal approves the plan — require
