@@ -322,13 +322,14 @@ func buildApp(paths config.Paths) (*frontend.App, func(), error) {
 	events := streamlog.InStateDir(paths.StateDir)
 	chat := chatlog.InStateDir(paths.StateDir)
 	app := &frontend.App{
-		Store:              st,
-		Herdr:              herdr.NewCLI(),
-		ConfigPath:         paths.File(),
-		ControlPath:        paths.ControlSocketPath(),
-		Author:             author,
-		InOrchestratorPane: inOrchestratorPane,
-		StateDir:           paths.StateDir,
+		Store:                st,
+		Herdr:                herdr.NewCLI(),
+		ConfigPath:           paths.File(),
+		ControlPath:          paths.ControlSocketPath(),
+		Author:               author,
+		InOrchestratorPane:   inOrchestratorPane,
+		RecordedOrchestrator: func() domain.OrchestratorIdentity { return daemon.RecordedOrchestrator(paths.StateDir) },
+		StateDir:             paths.StateDir,
 		DaemonInfo: func() (bool, int, string) {
 			return daemonlock.Info(paths)
 		},

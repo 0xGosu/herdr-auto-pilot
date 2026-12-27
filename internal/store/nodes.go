@@ -13,15 +13,17 @@ import (
 // landing between two stamps cannot blank it.
 func (s *Store) UpsertNode(ctx context.Context, n domain.NodeInfo) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO nodes (node_id, label, hap_version, started_at, last_seen, chat_enabled)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO nodes (node_id, label, hap_version, started_at, last_seen, chat_enabled, orchestrator, orchestrator_pane)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			label = excluded.label,
 			hap_version = excluded.hap_version,
 			started_at = excluded.started_at,
 			last_seen = excluded.last_seen,
-			chat_enabled = excluded.chat_enabled`,
-		s.self, n.Label, n.HapVersion, unix(n.StartedAt), unix(n.LastSeen), n.ChatEnabled)
+			chat_enabled = excluded.chat_enabled,
+			orchestrator = excluded.orchestrator,
+			orchestrator_pane = excluded.orchestrator_pane`,
+		s.self, n.Label, n.HapVersion, unix(n.StartedAt), unix(n.LastSeen), n.ChatEnabled, string(n.Orchestrator), n.OrchestratorPane)
 	if err == nil {
 		s.noteWrite()
 	}
@@ -64,7 +66,7 @@ func (s *Store) StampWatching(ctx context.Context, until time.Time) error {
 // oldest first.
 func (s *Store) ListNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT node_id, label, hap_version, started_at, last_seen, watching_until, chat_enabled
+		SELECT node_id, label, hap_version, started_at, last_seen, watching_until, chat_enabled, orchestrator, orchestrator_pane
 		FROM nodes ORDER BY started_at, node_id`)
 	if err != nil {
 		return nil, err
@@ -74,7 +76,7 @@ func (s *Store) ListNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 	for rows.Next() {
 		var n domain.NodeInfo
 		var started, seen, watching int64
-		if err := rows.Scan(&n.ID, &n.Label, &n.HapVersion, &started, &seen, &watching, &n.ChatEnabled); err != nil {
+		if err := rows.Scan(&n.ID, &n.Label, &n.HapVersion, &started, &seen, &watching, &n.ChatEnabled, &n.Orchestrator, &n.OrchestratorPane); err != nil {
 			return nil, err
 		}
 		n.StartedAt, n.LastSeen, n.WatchingUntil = fromUnix(started), fromUnix(seen), fromUnix(watching)

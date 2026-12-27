@@ -20,6 +20,10 @@ type NodeInfo struct {
 	// ChatEnabled is that machine's own chat.enabled: only such a node is sent
 	// chat messages.
 	ChatEnabled bool
+	// Orchestrator is what that machine's orchestrator is there to do, and
+	// OrchestratorPane the pane of the session its daemon recorded ("" for none).
+	Orchestrator     OrchestratorMode
+	OrchestratorPane string
 }
 
 // NodeHeartbeat is how often a daemon refreshes its nodes row.

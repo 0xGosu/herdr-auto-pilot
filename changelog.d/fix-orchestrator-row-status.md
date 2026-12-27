@@ -1,0 +1,1 @@
+- Fixed the TUI showing a running orchestrator as `DISABLED`: its row now reads `WATCHING` while full self-prompting is on, `DORMANT` while it is off and the session is still open, and `blocked` when it waits for you at a prompt

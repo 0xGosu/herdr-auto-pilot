@@ -1080,15 +1080,25 @@ func (d *Daemon) orchestratorSucceeded() {
 // the identity the daemon records in stateDir. Any failure answers false:
 // the command then acts as the operator, exactly as before this existed.
 func CallerIsOrchestrator(stateDir, paneID string) bool {
-	if stateDir == "" || paneID == "" {
-		return false
+	id := RecordedOrchestrator(stateDir)
+	return id.Known() && id.PaneID == paneID
+}
+
+// RecordedOrchestrator is the session the daemon records in stateDir as the
+// orchestrator, the zero identity when there is none or it cannot be read.
+func RecordedOrchestrator(stateDir string) domain.OrchestratorIdentity {
+	if stateDir == "" {
+		return domain.OrchestratorIdentity{}
 	}
 	data, err := os.ReadFile(filepath.Join(stateDir, orchestratorStateFile))
 	if err != nil {
-		return false
+		return domain.OrchestratorIdentity{}
 	}
 	var id domain.OrchestratorIdentity
-	return json.Unmarshal(data, &id) == nil && id.Known() && id.PaneID == paneID
+	if err := json.Unmarshal(data, &id); err != nil {
+		return domain.OrchestratorIdentity{}
+	}
+	return id
 }
 
 // actionScreen is the outbound screen a queued action's text must pass: none

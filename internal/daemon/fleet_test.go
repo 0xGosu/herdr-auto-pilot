@@ -104,6 +104,46 @@ func TestNodeRowIsNotRewrittenOnEveryHealthBeat(t *testing.T) {
 	}
 }
 
+// Another machine's TUI shows this one's orchestrator as watching or dormant, so
+// switching full self-prompting is published by the next beat, not a heartbeat later.
+func TestTheNodeRowFollowsTheOrchestratorMode(t *testing.T) {
+	h := newHarnessCore(t, "", nil, &fakeLLM{}, &fakeLLM{}, nil, func(*Options) {})
+	waitFor(t, 2*time.Second, func() bool {
+		nodes, _ := h.raw.ListNodes(t.Context())
+		return len(nodes) == 1
+	})
+	base := time.Now()
+	for _, tc := range []struct {
+		name             string
+		enabled, latched bool
+		command          []string
+		want             domain.OrchestratorMode
+	}{
+		{"on", true, false, []string{"claude"}, domain.OrchestratorWatching},
+		{"off", false, false, []string{"claude"}, domain.OrchestratorDormant},
+		{"on again", true, false, []string{"claude"}, domain.OrchestratorWatching},
+		{"stood down at its ceiling", true, true, []string{"claude"}, domain.OrchestratorDormant},
+		{"no orchestrator configured", true, false, nil, domain.OrchestratorDormant},
+	} {
+		h.daemon.mu.Lock()
+		h.daemon.cfg.FullSelfPrompting.Enabled = tc.enabled
+		h.daemon.cfg.FullSelfPrompting.OrchestratorAgentCommand = tc.command
+		h.daemon.fspCeilingLatched = tc.latched
+		h.daemon.mu.Unlock()
+		h.daemon.maybeUpsertNode(base, base) // the same instant: only a change writes
+		if nodes, err := h.raw.ListNodes(t.Context()); err != nil || len(nodes) != 1 || nodes[0].Orchestrator != tc.want {
+			t.Errorf("%s: node row = %+v, %v; want %q", tc.name, nodes, err, tc.want)
+		}
+	}
+	h.daemon.orch.mu.Lock()
+	h.daemon.orch.id = domain.OrchestratorIdentity{PaneID: "w7:p2"}
+	h.daemon.orch.mu.Unlock()
+	h.daemon.maybeUpsertNode(base, base)
+	if nodes, err := h.raw.ListNodes(t.Context()); err != nil || nodes[0].OrchestratorPane != "w7:p2" {
+		t.Errorf("node row = %+v, %v; want the session's pane", nodes, err)
+	}
+}
+
 // TestDaemonHeartbeatsItsNodeRow: a running daemon announces itself in the
 // nodes table — with a label, its version and a fresh last_seen — so another
 // machine sharing the store can list it and tell whether it is alive.

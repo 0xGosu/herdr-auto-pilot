@@ -89,6 +89,18 @@ func TestPruningANodeTakesItsChatRowsBothWays(t *testing.T) {
 	}
 }
 
+func TestANodeSaysWhetherItsOrchestratorWatches(t *testing.T) {
+	a, _ := openTestStore(t)
+	for _, mode := range []domain.OrchestratorMode{domain.OrchestratorWatching, domain.OrchestratorDormant} {
+		if err := a.UpsertNode(t.Context(), domain.NodeInfo{LastSeen: time.Now(), Orchestrator: mode, OrchestratorPane: "p-" + string(mode)}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := a.ListNodes(t.Context()); err != nil || n[0].Orchestrator != mode || n[0].OrchestratorPane != "p-"+string(mode) {
+			t.Errorf("orchestrator %q reads back as %+v, %v", mode, n, err)
+		}
+	}
+}
+
 func TestANodeSaysWhetherItHasChat(t *testing.T) {
 	a, _ := openTestStore(t)
 	for _, on := range []bool{true, false} {

@@ -46,6 +46,9 @@ type App struct {
 	// InOrchestratorPane: this process runs in the pane the daemon recorded for
 	// its orchestrator. Author alone does not say so (HAP_ACTOR sets it too).
 	InOrchestratorPane bool
+	// RecordedOrchestrator reads which session the daemon recorded as the
+	// orchestrator; nil reads as none.
+	RecordedOrchestrator func() domain.OrchestratorIdentity
 	// InDaemon marks the App the DAEMON builds for itself (cmd/hap's fspApp,
 	// which full self-prompting calls back through). It is not an optimization
 	// and must be set on that App only.
@@ -252,6 +255,11 @@ type Status struct {
 	// the mode is off or actually running.
 	// Best-effort, like Drift.
 	FullSelfPromptingBlocked string
+	// Orchestrator is what THIS machine's orchestrator is there to do, and
+	// OrchestratorIdentity which session that is; another machine's are on its
+	// Nodes entry. Ask LocalOrchestrator and RemoteOrchestrator.
+	Orchestrator         domain.OrchestratorMode
+	OrchestratorIdentity domain.OrchestratorIdentity
 
 	// The fleet: every node sharing the store (see fleet.go). Under the local
 	// engine Nodes holds this node alone and the rest is empty.
@@ -424,6 +432,10 @@ func (a *App) GetStatus(ctx context.Context, opts ...StatusOption) (Status, erro
 		st.Drift = embeddingDriftFrom(cfg, embeddingCount, embeddingCountErr, staleEmbeddings, staleErr)
 		st.FullSelfPrompting = cfg.FullSelfPrompting.Enabled
 		st.FullSelfPromptingBlocked = fspBlocked
+		st.Orchestrator = domain.OrchestratorModeOf(cfg.FullSelfPrompting.Enabled && cfg.FullSelfPrompting.OrchestratorConfigured())
+	}
+	if a.RecordedOrchestrator != nil {
+		st.OrchestratorIdentity = a.RecordedOrchestrator()
 	}
 	// Name any live agent the daemon has not named yet (a brand-new agent,
 	// or one that predates the daemon): the operator should never have to

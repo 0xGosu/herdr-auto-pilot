@@ -145,7 +145,8 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   `audit.Status != "escalated"` check included). **Test trap:** shipped green on a fake seam.
 - Every generated-task hand-out gets a ledger row (`recordTaskReservation`), operator's included.
 - Orchestrator (`daemon/orchestrator.go`): filtered at EVERY ingest point (`isOrchestrator` /
-  `withoutOrchestrator`); identity is `<state>/orchestrator.json`; created only fail-closed
+  `withoutOrchestrator`); identity is `<state>/orchestrator.json`,
+  never the name, and other machines read it from `nodes.orchestrator_pane`; created only fail-closed
   (`domain.OrchestratorLaunch`, `orchestratorPermitted`).
 - A generated task may not name another agent (`domain.StripForeignAgentGeneratedLines`, node-local
   `AgentNames`, all-dropped branch above `declined`).

@@ -28,6 +28,29 @@ const (
 	OrchestratorAgentKind = "claude"
 )
 
+// OrchestratorMode is whether a machine's orchestrator has work to do. A session
+// outlives the mode that started it, so "it is running" does not answer this.
+type OrchestratorMode string
+
+const (
+	// OrchestratorModeUnknown is a machine that never said: it has only run
+	// builds older than this. (One rolled back to such a build keeps its last.)
+	OrchestratorModeUnknown OrchestratorMode = ""
+	// OrchestratorWatching: full self-prompting is on and the session runs the herd.
+	OrchestratorWatching OrchestratorMode = "watching"
+	// OrchestratorDormant: full self-prompting is off (or no orchestrator is
+	// configured any more). A session left open rests until it is on again.
+	OrchestratorDormant OrchestratorMode = "dormant"
+)
+
+// OrchestratorModeOf names the mode a machine's switches amount to.
+func OrchestratorModeOf(on bool) OrchestratorMode {
+	if on {
+		return OrchestratorWatching
+	}
+	return OrchestratorDormant
+}
+
 // OrchestratorLaunch splits the configured command into the herdr agent kind
 // and the arguments passed to it.
 //
