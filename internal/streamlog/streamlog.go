@@ -24,6 +24,11 @@
 // or pruning its event would announce it again. A mark is removed only by
 // ForgetMarks, which the daemon calls with the set still worth remembering.
 //
+// The file also holds where its reader got to: the seq the orchestrator last
+// ACKNOWLEDGED, and when its one-shot watches returned. They live here, not in
+// the store, because they are positions in THIS log: deleting the file resets
+// both together, so a position can never point into a log it was not taken from.
+//
 // Appending is best-effort BY CONTRACT (see ports.StreamLog): the change an
 // event describes has already been committed, so a failed append is logged by
 // the caller and never fails the operation it describes.
@@ -59,6 +64,13 @@ CREATE INDEX IF NOT EXISTS events_at ON events(at);
 CREATE TABLE IF NOT EXISTS marks (
 	key TEXT PRIMARY KEY,
 	at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS acknowledged (
+	id  INTEGER PRIMARY KEY CHECK (id = 1),
+	seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watch_returns (
+	at INTEGER NOT NULL
 );
 `
 
@@ -231,6 +243,24 @@ func (l *Log) Since(ctx context.Context, after int64, limit int) ([]domain.Strea
 	if err != nil {
 		return nil, err
 	}
+	return scanEvents(rows)
+}
+
+// RecordedSince returns the events recorded at or after at, oldest first.
+func (l *Log) RecordedSince(ctx context.Context, at time.Time) ([]domain.StreamEvent, error) {
+	db, err := l.open()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT seq, at, kind, author, fields FROM events WHERE at >= ? ORDER BY seq`, at.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	return scanEvents(rows)
+}
+
+func scanEvents(rows *sql.Rows) ([]domain.StreamEvent, error) {
 	defer rows.Close()
 	var out []domain.StreamEvent
 	for rows.Next() {
@@ -243,6 +273,68 @@ func (l *Log) Since(ctx context.Context, after int64, limit int) ([]domain.Strea
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// Acknowledge records that the orchestrator handled everything up to seq. The
+// position never moves back: a deliberate replay from an earlier seq does not
+// un-handle what came after it.
+func (l *Log) Acknowledge(ctx context.Context, seq int64) error {
+	db, err := l.open()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO acknowledged (id, seq) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET seq = excluded.seq WHERE excluded.seq > acknowledged.seq`, seq)
+	return err
+}
+
+// Acknowledged is the last acknowledged seq, and false when none was recorded.
+func (l *Log) Acknowledged(ctx context.Context) (int64, bool, error) {
+	db, err := l.open()
+	if err != nil {
+		return 0, false, err
+	}
+	var seq int64
+	err = db.QueryRowContext(ctx, `SELECT seq FROM acknowledged WHERE id = 1`).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return seq, err == nil, err
+}
+
+// NoteWatchReturn records that a one-shot watch returned at at, forgets the
+// returns before since, and reports how many are left, this one included.
+func (l *Log) NoteWatchReturn(ctx context.Context, at, since time.Time) (int, error) {
+	db, err := l.open()
+	if err != nil {
+		return 0, err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watch_returns (at) VALUES (?)`, at.UnixMilli()); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM watch_returns WHERE at < ?`, since.UnixMilli()); err != nil {
+		return 0, err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watch_returns`).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// ForgetWatchReturns drops every recorded return.
+func (l *Log) ForgetWatchReturns(ctx context.Context) error {
+	db, err := l.open()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM watch_returns`)
+	return err
 }
 
 // Prune deletes every event recorded before cutoff and reports how many.

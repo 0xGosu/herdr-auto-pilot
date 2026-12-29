@@ -861,7 +861,7 @@ func buildCommands() {
 			Name:    "stream",
 			Group:   groupOperate,
 			Summary: "follow a live, resumable event stream (topic: orchestrator)",
-			Usage:   []string{"hap stream orchestrator [--resume N]"},
+			Usage:   []string{streamUsage},
 			Details: "A stream prints one line per event until it is interrupted, for an agent to\n" +
 				"watch (for instance with Claude's Monitor tool). The only topic today is\n" +
 				"`orchestrator` — see `hap help stream orchestrator`.",
@@ -871,9 +871,9 @@ func buildCommands() {
 			},
 			Handler: func(_ context.Context, _ *frontend.App, _ io.Writer, args []string) error {
 				if len(args) > 0 {
-					return fmt.Errorf("unknown stream %q (usage: hap stream orchestrator [--resume N] [--include-self])", args[0])
+					return fmt.Errorf("unknown stream %q (usage: %s)", args[0], streamUsage)
 				}
-				return fmt.Errorf("name a stream (usage: hap stream orchestrator [--resume N] [--include-self])")
+				return fmt.Errorf("name a stream (usage: %s)", streamUsage)
 			},
 		},
 		{
@@ -881,9 +881,12 @@ func buildCommands() {
 			Hidden:  true,
 			Group:   groupOperate,
 			Summary: "every change an orchestrating agent reacts to, one line per event, resumable",
-			Usage:   []string{"hap stream orchestrator [--resume N] [--include-self]"},
+			Usage:   []string{streamUsage},
 			Flags: []FlagDoc{
-				{Name: "--resume", Arg: "N", Desc: "replay every event after N (the last seq you handled), then keep following"},
+				{Name: "--resume", Arg: "N|last", Desc: "replay every event after N (the last seq you handled), or after the last one the orchestrator acknowledged, then keep following"},
+				{Name: "--once", Desc: "wait for the first event, collect what follows within 2 seconds, print it and exit (exit code 3: stopped before an event)"},
+				{Name: "--quiet", Desc: "leave out the opening `# hap stream … head=H` line; `# gap` and `# reset` are still printed"},
+				{Name: "--kinds", Arg: "LIST", Desc: "print only these kinds, comma-separated: a kind, a family (`task.*`) or `*`; replaces the default filter"},
 				{Name: "--include-self", Desc: "also print the events the orchestrator itself authored (suppressed by default)"},
 			},
 			Details: "Prints one line per event as it happens, and runs until interrupted:\n\n" +
@@ -898,18 +901,38 @@ func buildCommands() {
 				"  rule.streak|reset|deleted sig=…  daemon.started version=…\n" +
 				"  agent.mode agent=… mode=… [promote=…]  (once per change; promote= names\n" +
 				"  the most autonomous mode for an agent the daemon SAW in its restrictive one —\n" +
-				"  claude manual, agy default — never plan, never a mode a hap command set)\n\n" +
+				"  claude manual, agy default — never plan, never a mode a hap command set;\n" +
+				"  a line without promote= asks for nothing and is left out unless --kinds\n" +
+				"  names agent.mode)\n\n" +
 				"An escalation is announced once auto-accept has had its look at it and left it\n" +
 				"for a human — up to a minute after it was raised under full self-prompting, or\n" +
 				"once its threshold has passed under timed auto-accept — so the stream never\n" +
 				"names a row the daemon is about to answer itself. A row auto-accept can never\n" +
 				"take (no suggestion) is announced at the next sweep.\n\n" +
 				"Sequence numbers only ever increase; they are not guaranteed consecutive.\n\n" +
-				"The first line is always `# hap stream orchestrator head=H floor=F`. Without\n" +
+				"The first line is `# hap stream orchestrator head=H floor=F` (--quiet leaves it\n" +
+				"out, so starting a watch does not wake its reader). Without\n" +
 				"--resume the stream starts at the head and replays nothing. With --resume N it\n" +
 				"replays every event after N first. Events are kept for 7 days: a cursor older\n" +
 				"than that prints `# gap missed=A..B` before replaying what is left, and a cursor\n" +
 				"above the head (the log was reset) prints `# reset …` and follows from the head.\n\n" +
+				"--resume last continues after the last event the ORCHESTRATOR acknowledged, for\n" +
+				"a session that no longer knows its seq. Starting with --resume N acknowledges\n" +
+				"everything up to N, and starting without --resume everything so far; an event\n" +
+				"that was only printed is not acknowledged and is printed again. Only a run as\n" +
+				"the orchestrator (its own pane, or HAP_ACTOR=orchestrator) moves that position.\n" +
+				"With none recorded it prints `# reset resume=last …` and follows from the head.\n\n" +
+				"--once is for a host that wakes its session when a background command exits. It\n" +
+				"blocks until the first line, waits until nothing new has come for 2 seconds (15\n" +
+				"at most), and ends with:\n\n" +
+				"  # next resume=<seq> events_last_hour=<n> watch=monitor|background\n\n" +
+				"resume= is where the next watch starts. watch= is given to the orchestrator:\n" +
+				"`background` is this same command again, `monitor` a stream left open in the\n" +
+				"host's Monitor tool, which is cheaper once --once has returned 3 times within 60\n" +
+				"minutes. When a Monitor runs its whole time without a line, go back to --once.\n" +
+				"Events the filter leaves out do not end --once and are not counted.\n\n" +
+				"Do not pipe the stream through grep or awk: they hold lines back when their\n" +
+				"output is not a terminal. hap writes each line at once; use --kinds.\n\n" +
 				"The log is per machine: an action taken on another node of a shared fleet\n" +
 				"appears in that machine's stream, and a hand edit to config.toml or to a task\n" +
 				"file outside hap is not an event.\n\n" +
@@ -928,7 +951,11 @@ func buildCommands() {
 				"watch has a timeout cannot tell an expiry from a quiet herd — arm it with the\n" +
 				"longest timeout available, expect it to end, and re-arm with --resume <last\n" +
 				"seq you handled>. Nothing is lost while it is down; nothing is noticed either.",
-			Examples: []string{"hap stream orchestrator", "hap stream orchestrator --resume 1024"},
+			Examples: []string{
+				"hap stream orchestrator", "hap stream orchestrator --resume 1024",
+				"hap stream orchestrator --quiet --once --resume last",
+				"hap stream orchestrator --kinds 'escalation,task.*'",
+			},
 			// Every line is for a machine to read; a footer on exit is noise.
 			Bare:    true,
 			Handler: streamOrchestrator,

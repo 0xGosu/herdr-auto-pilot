@@ -1990,7 +1990,11 @@ to. Lines carry ids, not content, and a sequence number: `--resume N` replays
 everything after N (events are kept for 7 days) before following. What the
 reader itself did (`by=orchestrator`) is left out — it is the one thing an
 orchestrating agent already knows — though those events keep their sequence
-numbers, so resuming never replays them; `--include-self` shows them. See
+numbers, so resuming never replays them; `--include-self` shows them. A change
+of permission mode that asks for nothing is left out too, and `--kinds` picks
+the kinds to print. `--once` waits for the next event, prints it and exits, for
+an agent that is woken by a background command ending rather than by each line;
+`--resume last` continues after the last event the orchestrator acknowledged. See
 `hap help stream orchestrator`.
 
 Set `full_self_prompting.orchestrator_agent_command` (`hap config set
@@ -2007,16 +2011,21 @@ force-pushing a shared branch, dropping databases, production deploys,
 publishing a release, another node's or your own private work). It is also told
 to read each repo's `AUTO.md` as decisions you have already made there. It is re-created if
 it disappears — at most 3 times an hour — and never closed by hap. Its brief also
-has it schedule an hourly health check (Claude's `CronCreate`) that restarts a
+has it watch the stream the cheaper way for how busy the herd is — Claude's
+`Monitor` tool, or a background `hap stream orchestrator --once` that costs
+nothing until an event arrives — and
+schedule an hourly health check (Claude's `CronCreate`) that restarts a
 stopped hap daemon and looks in on hung agents. While [chat](#chat-between-agents) is
 on, it also gives agents that share a repository or a goal a channel to
 coordinate in, and answers when a message there names it. It
 runs in `<state>/orchestrator` unless `full_self_prompting.orchestrator_agent_cwd`
-names another existing directory.
+names another existing directory. It is started with
+`CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`, so Claude Code does not stop that
+background watch when the machine runs low on memory; no other agent is.
 
 While the mode is off, the session sleeps rather than spending tokens watching a
 herd nothing drives: when full self-prompting turns off (or stands down at a
-`[limits]` ceiling), hap types a message into it to stop its stream Monitor and
+`[limits]` ceiling), hap types a message into it to stop its stream watch and
 delete its hourly cron, and when the mode comes back on, tells the same session
 to wake — re-survey, arm a fresh Monitor and re-create the cron. Both messages
 wait while the herd is paused, and go only to a session hap started and briefed

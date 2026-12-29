@@ -54,14 +54,14 @@ func TestNewPaneInWorkspaceReusesTheLabelledWorkspace(t *testing.T) {
 	if err := fake.SetCreated(`{"result":{"root_pane":{"pane_id":"w5:p1"}}}`); err != nil {
 		t.Fatal(err)
 	}
-	pane, err := cli.NewPaneInWorkspace(ctx, "hap-orchestrator", "orchestrator", "/state/orchestrator")
+	pane, err := cli.NewPaneInWorkspace(ctx, "hap-orchestrator", "orchestrator", "/state/orchestrator", nil)
 	if err != nil || pane != "w5:p1" {
 		t.Fatalf("create = %q, %v", pane, err)
 	}
 	if err := fake.SetWorkspaceList(`{"result":{"workspaces":[{"workspace_id":"w5","label":"hap-orchestrator","number":5}]}}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cli.NewPaneInWorkspace(ctx, "hap-orchestrator", "orchestrator", "/state/orchestrator"); err != nil {
+	if _, err := cli.NewPaneInWorkspace(ctx, "hap-orchestrator", "orchestrator", "/state/orchestrator", nil); err != nil {
 		t.Fatal(err)
 	}
 	calls := strings.Join(fake.Calls(), "\n")
@@ -70,6 +70,73 @@ func TestNewPaneInWorkspaceReusesTheLabelledWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(calls, "tab create --workspace w5 --cwd /state/orchestrator --label orchestrator --no-focus") {
 		t.Errorf("the labelled workspace was not reused:\n%s", calls)
+	}
+}
+
+// The variables reach both verbs: the orchestrator's first start creates its
+// workspace, every later one adds a tab to it.
+func TestNewPaneInWorkspacePassesTheEnvironment(t *testing.T) {
+	const kv = "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1"
+	for _, tc := range []struct{ name, label, want string }{
+		{"new workspace", "project",
+			"workspace create --cwd /s --label hap-orchestrator --no-focus --env " + kv},
+		{"tab in the existing one", "hap-orchestrator",
+			"tab create --workspace w5 --cwd /s --label orchestrator --no-focus --env " + kv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli, fake := launcherCLI(t)
+			if err := fake.SetWorkspaceList(`{"result":{"workspaces":[{"workspace_id":"w5","label":"` + tc.label + `","number":5}]}}`); err != nil {
+				t.Fatal(err)
+			}
+			if err := fake.SetCreated(`{"result":{"root_pane":{"pane_id":"w5:p1"}}}`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cli.NewPaneInWorkspace(t.Context(), "hap-orchestrator", "orchestrator", "/s", []string{kv}); err != nil {
+				t.Fatal(err)
+			}
+			if calls := fake.Calls(); len(calls) != 2 || calls[1] != tc.want {
+				t.Fatalf("calls = %q, want the last to be %q", calls, tc.want)
+			}
+		})
+	}
+}
+
+// A herdr that does not know --env still gets its orchestrator, without the
+// variable — and only that refusal is tried again: after any other failure the
+// first pane may exist, and a second would leak.
+func TestNewPaneInWorkspaceFallsBackWithoutTheEnvironment(t *testing.T) {
+	const none = `{"result":{"workspaces":[]}}`
+	cli, fake := launcherCLI(t)
+	if err := fake.SetWorkspaceList(none); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.SetCreated(`{"result":{"root_pane":{"pane_id":"w5:p1"}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.SetNoPaneEnv(); err != nil {
+		t.Fatal(err)
+	}
+	pane, err := cli.NewPaneInWorkspace(t.Context(), "hap-orchestrator", "orchestrator", "/s", []string{"A=1"})
+	if err != nil || pane != "w5:p1" {
+		t.Fatalf("NewPaneInWorkspace = %q, %v; want the pane opened without the variable", pane, err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 3 || !strings.HasSuffix(calls[1], "--env A=1") || strings.Contains(calls[2], "--env") {
+		t.Fatalf("calls = %q, want one try with --env and one without", calls)
+	}
+
+	failing, fake := launcherCLI(t)
+	if err := fake.SetWorkspaceList(none); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.SetCreateFails(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := failing.NewPaneInWorkspace(t.Context(), "hap-orchestrator", "orchestrator", "/s", []string{"A=1"}); err == nil {
+		t.Fatal("a failed create was reported as a success")
+	}
+	if calls := fake.Calls(); len(calls) != 2 {
+		t.Fatalf("calls = %q, want no second attempt after an ordinary failure", calls)
 	}
 }
 

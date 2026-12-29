@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,8 +84,13 @@ type paneCreateResponse struct {
 
 // NewPaneInWorkspace opens a new tab in the workspace labelled
 // workspaceLabel, or creates that workspace, without taking focus from the
-// operator, and returns the new pane's id.
-func (c *CLI) NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, cwd string) (string, error) {
+// operator, and returns the new pane's id. env is passed as `--env KEY=VALUE`,
+// which both verbs take (verified against herdr 0.9.5).
+//
+// A herdr that does not know --env refuses the whole command (exit 2) before it
+// opens anything, so the pane is asked for once more without it. No other
+// failure is retried: the first pane may exist.
+func (c *CLI) NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, cwd string, env []string) (string, error) {
 	workspaces, err := c.ListWorkspaces(ctx)
 	if err != nil {
 		return "", err
@@ -95,7 +102,16 @@ func (c *CLI) NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, 
 			break
 		}
 	}
-	out, err := c.run(ctx, args...)
+	withEnv := slices.Clone(args)
+	for _, kv := range env {
+		withEnv = append(withEnv, "--env", kv)
+	}
+	out, err := c.run(ctx, withEnv...)
+	if len(env) > 0 && unsupportedSubcommand(err) {
+		slog.Warn("herdr refused to set environment variables on a new pane (a herdr too old for --env?); opening it without them",
+			"env", env, "error", err)
+		out, err = c.run(ctx, args...)
+	}
 	if err != nil {
 		return "", err
 	}

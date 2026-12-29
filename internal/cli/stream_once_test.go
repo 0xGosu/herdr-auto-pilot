@@ -1,0 +1,409 @@
+package cli_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0xGosu/herdr-auto-pilot/internal/cli"
+	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
+	"github.com/0xGosu/herdr-auto-pilot/internal/frontend"
+	"github.com/0xGosu/herdr-auto-pilot/internal/streamlog"
+	"github.com/0xGosu/herdr-auto-pilot/internal/testutil"
+)
+
+// orchestratorStreamApp is streamApp for a command the orchestrator runs: the
+// only author whose watches move the acknowledged position.
+func orchestratorStreamApp(t *testing.T) (*frontend.App, *streamlog.Log) {
+	t.Helper()
+	app, log := streamApp(t)
+	app.Author = domain.OrchestratorAuthor
+	return app, log
+}
+
+// appendMode appends an agent.mode event, asking for a promotion or not.
+func appendMode(t *testing.T, log *streamlog.Log, asks bool) int64 {
+	t.Helper()
+	fields := []domain.StreamField{domain.StreamStr("agent", "calm-pika"), domain.StreamStr("mode", "manual")}
+	if asks {
+		fields = append(fields, domain.StreamStr("promote", "auto"))
+	}
+	seq, err := log.Append(t.Context(), domain.StreamEvent{
+		Kind: domain.StreamAgentMode, Author: "daemon", At: time.Now(), Fields: fields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seq
+}
+
+// onceRun is a --once watch running in the background.
+type onceRun struct {
+	out    *syncBuffer
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func startOnce(t *testing.T, app *frontend.App, args ...string) *onceRun {
+	t.Helper()
+	t.Cleanup(cli.SetStreamPollInterval(5 * time.Millisecond))
+	ctx, cancel := context.WithCancel(t.Context())
+	r := &onceRun{out: &syncBuffer{}, cancel: cancel, done: make(chan error, 1)}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		r.done <- cli.Run(ctx, app, r.out, "stream", append([]string{"orchestrator", "--once"}, args...))
+	}()
+	// Before the poll interval is restored, which the run still reads.
+	t.Cleanup(func() { cancel(); <-finished })
+	return r
+}
+
+func (r *onceRun) wait(t *testing.T) (string, error) {
+	t.Helper()
+	select {
+	case err := <-r.done:
+		return r.out.String(), err
+	case <-time.After(testutil.Scale(5 * time.Second)):
+		t.Fatalf("the --once watch never returned; output:\n%s", r.out.String())
+		return "", nil
+	}
+}
+
+// returnsWith runs a --once watch to its end and returns its output.
+func returnsWith(t *testing.T, app *frontend.App, args ...string) string {
+	t.Helper()
+	got, err := startOnce(t, app, args...).wait(t)
+	if err != nil {
+		t.Fatalf("--once %v returned %v:\n%s", args, err, got)
+	}
+	return got
+}
+
+// waitForStart waits until a watch the orchestrator started at the head has
+// recorded that head. With --quiet nothing else shows it is up, and an event
+// appended before that is one it rightly never prints.
+func waitForStart(t *testing.T, log *streamlog.Log) {
+	t.Helper()
+	deadline := time.Now().Add(testutil.Scale(5 * time.Second))
+	for {
+		if _, ok, err := log.Acknowledged(t.Context()); err == nil && ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the watch recorded no starting position")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func shortBurst(t *testing.T) {
+	t.Helper()
+	t.Cleanup(cli.SetStreamBurst(40*time.Millisecond, time.Minute))
+}
+
+func TestStreamOnceReturnsAfterASingleEvent(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	r := startOnce(t, app)
+	waitForOutput(t, r.out, "# hap stream orchestrator head=0 floor=0\n")
+	time.Sleep(100 * time.Millisecond) // longer than the burst window
+	select {
+	case err := <-r.done:
+		t.Fatalf("the opening line alone ended the watch (%v)", err)
+	default:
+	}
+	appendEvent(t, log, domain.StreamFSPOn, time.Now())
+	got, err := r.wait(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := eventLines(got); len(lines) != 1 || !strings.HasPrefix(lines[0], "1 ") {
+		t.Fatalf("events = %q, want just seq 1", lines)
+	}
+	if !strings.HasSuffix(got, "# next resume=1 events_last_hour=1 watch=background\n") {
+		t.Fatalf("the last line does not say how to go on:\n%s", got)
+	}
+}
+
+func TestStreamOnceCollectsABurst(t *testing.T) {
+	t.Cleanup(cli.SetStreamBurst(testutil.Scale(300*time.Millisecond), time.Minute))
+	app, log := orchestratorStreamApp(t)
+	r := startOnce(t, app, "--quiet")
+	waitForStart(t, log)
+	for i := range 3 {
+		appendEvent(t, log, domain.StreamTaskUpdated, time.Now())
+		waitForOutput(t, r.out, fmt.Sprintf("%d ", i+1))
+		time.Sleep(20 * time.Millisecond) // separate reads, one burst
+	}
+	got, err := r.wait(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := eventLines(got); len(lines) != 3 {
+		t.Fatalf("a burst of 3 came back as %q", lines)
+	}
+	if strings.Count(got, "# next ") != 1 || !strings.Contains(got, "resume=3 events_last_hour=3 watch=background") {
+		t.Fatalf("one burst is one return:\n%s", got)
+	}
+}
+
+// TestStreamOnceBoundsATrickle: events that keep coming inside the window must
+// not hold the wake-up back for as long as they last.
+func TestStreamOnceBoundsATrickle(t *testing.T) {
+	t.Cleanup(cli.SetStreamBurst(time.Hour, 80*time.Millisecond))
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamTaskUpdated, time.Now())
+	if got := returnsWith(t, app, "--resume", "0"); len(eventLines(got)) != 1 {
+		t.Fatalf("output:\n%s", got)
+	}
+}
+
+func TestStreamOnceStoppedWithoutAnEventSaysSo(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	rec := &cursorRecordingLog{Log: log}
+	app.Stream = rec
+	r := startOnce(t, app, "--quiet")
+	waitForStart(t, log)
+	// Work the reader is never shown moves the cursor and nothing else.
+	appendSelfEvent(t, log, domain.StreamTaskUpdated, time.Now())
+	waitForCursor(t, rec, appendMode(t, log, false))
+	r.cancel()
+	got, err := r.wait(t)
+	if !errors.Is(err, cli.ErrStreamNoEvent) || !strings.Contains(err.Error(), "--resume 2") {
+		t.Fatalf("err = %v, want ErrStreamNoEvent naming where to resume", err)
+	}
+	if got != "" {
+		t.Fatalf("a watch that saw nothing printed:\n%s", got)
+	}
+}
+
+func TestStreamOnceStoppedMidBurstStillReturnsIt(t *testing.T) {
+	t.Cleanup(cli.SetStreamBurst(time.Hour, time.Hour))
+	app, log := orchestratorStreamApp(t)
+	r := startOnce(t, app, "--quiet")
+	waitForStart(t, log)
+	appendEvent(t, log, domain.StreamFSPOn, time.Now())
+	waitForOutput(t, r.out, "fsp.on")
+	r.cancel()
+	got, err := r.wait(t)
+	if err != nil || !strings.Contains(got, "# next resume=1 ") {
+		t.Fatalf("err = %v, output:\n%s", err, got)
+	}
+}
+
+// TestStreamOnceMissesNothingBetweenTwoRuns: what arrives while no watch runs
+// is the next one's first burst, and nothing is handed over twice.
+func TestStreamOnceMissesNothingBetweenTwoRuns(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	if got := returnsWith(t, app, "--quiet", "--resume", "0"); !strings.Contains(got, "# next resume=1 ") {
+		t.Fatalf("first run:\n%s", got)
+	}
+	appendEvent(t, log, domain.StreamPauseOff, time.Now())
+	appendEvent(t, log, domain.StreamFSPOn, time.Now())
+	lines := eventLines(returnsWith(t, app, "--quiet", "--resume", "1"))
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "2 ") || !strings.HasPrefix(lines[1], "3 ") {
+		t.Fatalf("second run = %q, want seqs 2 and 3", lines)
+	}
+}
+
+// TestStreamResumeLastRepeatsWhatWasOnlyPrinted: a printed event can be lost on
+// its way to the reader, so only a start that names a seq settles it.
+func TestStreamResumeLastRepeatsWhatWasOnlyPrinted(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	returnsWith(t, app, "--quiet", "--resume", "0")
+	for range 2 {
+		if lines := eventLines(returnsWith(t, app, "--quiet", "--resume", "last")); len(lines) != 1 || !strings.HasPrefix(lines[0], "1 ") {
+			t.Fatalf("--resume last = %q, want the unacknowledged seq 1 again", lines)
+		}
+	}
+	appendEvent(t, log, domain.StreamPauseOff, time.Now())
+	returnsWith(t, app, "--quiet", "--resume", "1")
+	if lines := eventLines(returnsWith(t, app, "--quiet", "--resume", "last")); len(lines) != 1 || !strings.HasPrefix(lines[0], "2 ") {
+		t.Fatalf("after --resume 1, --resume last = %q, want seq 2 alone", lines)
+	}
+}
+
+// TestStreamResumeLastAfterAnEmptyFirstWatch: the first Monitor starts at the
+// head and, with --quiet, never tells the session a seq. `last` must continue
+// from that head: not from before it, and not from a later one.
+func TestStreamResumeLastAfterAnEmptyFirstWatch(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	rec := &cursorRecordingLog{Log: log}
+	app.Stream = rec
+	out, stop := startStream(t, app, "--quiet")
+	waitForCursor(t, rec, 1)
+	if err := stop(); err != nil || out.String() != "" {
+		t.Fatalf("an empty quiet watch returned %v and printed %q", err, out.String())
+	}
+	appendEvent(t, log, domain.StreamFSPOn, time.Now())
+	if lines := eventLines(returnsWith(t, app, "--quiet", "--resume", "last")); len(lines) != 1 || !strings.HasPrefix(lines[0], "2 ") {
+		t.Fatalf("--resume last = %q, want seq 2 alone", lines)
+	}
+}
+
+// TestStreamOnlyTheOrchestratorAcknowledges: an operator looking at the stream
+// must not skip events for the orchestrator.
+func TestStreamOnlyTheOrchestratorAcknowledges(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	returnsWith(t, app, "--resume", "0")
+	appendEvent(t, log, domain.StreamPauseOff, time.Now())
+	app.Author = domain.OperatorAuthor
+	got := returnsWith(t, app, "--resume", "1")
+	if strings.Contains(got, "watch=") {
+		t.Errorf("an operator's run was advised on a count it is not part of:\n%s", got)
+	}
+	out, stop := startStream(t, app)
+	waitForOutput(t, out, "# hap stream orchestrator head=2 ")
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if seq, ok, err := log.Acknowledged(t.Context()); err != nil || !ok || seq != 0 {
+		t.Fatalf("acknowledged = %d, %v, %v; want the orchestrator's 0", seq, ok, err)
+	}
+}
+
+func TestStreamResumeLastWithNoPositionSaysSo(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	got := returnsWith(t, app, "--quiet", "--resume", "last")
+	if !strings.HasPrefix(got, "# reset resume=last head=1 ") || !strings.Contains(got, "# next resume=1 ") {
+		t.Fatalf("a missing position must be told, and end the watch:\n%s", got)
+	}
+	if _, ok, _ := log.Acknowledged(t.Context()); ok {
+		t.Error("a position nobody vouched for was recorded")
+	}
+}
+
+// TestStreamOnceIgnoresFilteredEvents: they neither end the wait nor count as
+// a busy herd — and the seq to resume from is past them.
+func TestStreamOnceIgnoresFilteredEvents(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	rec := &cursorRecordingLog{Log: log}
+	app.Stream = rec
+	r := startOnce(t, app, "--quiet")
+	waitForStart(t, log)
+	waitForCursor(t, rec, appendMode(t, log, false))
+	time.Sleep(100 * time.Millisecond)
+	if got := r.out.String(); got != "" {
+		t.Fatalf("a mode line that asks for nothing woke the reader:\n%s", got)
+	}
+	appendMode(t, log, true)
+	got, err := r.wait(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := eventLines(got); len(lines) != 1 || !strings.Contains(lines[0], "promote=auto") {
+		t.Fatalf("events = %q, want the one asking for a promotion", lines)
+	}
+	if !strings.Contains(got, "# next resume=2 events_last_hour=1 ") {
+		t.Fatalf("the filtered event was counted:\n%s", got)
+	}
+}
+
+func TestStreamKindsFilter(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamEscalation, time.Now())
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	appendMode(t, log, false)
+	for spec, want := range map[string]int{"escalation": 1, "agent.mode,pause.*": 2, "*": 3} {
+		if lines := eventLines(returnsWith(t, app, "--resume", "0", "--kinds", spec)); len(lines) != want {
+			t.Errorf("--kinds %s = %q, want %d lines", spec, lines, want)
+		}
+	}
+	for _, args := range [][]string{{"--kinds", "escalations"}, {"--kinds", ""}, {"--resume", "lats"}, {"--resume", ""}} {
+		if _, err := run(t, app, "stream", append([]string{"orchestrator", "--once"}, args...)...); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
+	}
+}
+
+// TestStreamQuietKeepsLossNotices: --quiet drops the opening line, never the
+// two that mean events were lost — and each of those ends a --once watch.
+func TestStreamQuietKeepsLossNotices(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now().Add(-30*24*time.Hour))
+	if _, err := log.Prune(t.Context(), time.Now().Add(-streamlog.Retention)); err != nil {
+		t.Fatal(err)
+	}
+	if got := returnsWith(t, app, "--quiet", "--resume", "0"); !strings.HasPrefix(got, "# gap missed=1..1 ") {
+		t.Errorf("gap:\n%s", got)
+	}
+	if got := returnsWith(t, app, "--quiet", "--resume", "99"); !strings.HasPrefix(got, "# reset resume=99 head=1 ") {
+		t.Errorf("reset:\n%s", got)
+	}
+	if seq, _, _ := log.Acknowledged(t.Context()); seq != 0 {
+		t.Errorf("acknowledged = %d: a seq from another log is not a position in this one", seq)
+	}
+}
+
+// TestStreamWatchSwitchesWithTheHerd walks the whole rule at the CLI: an empty
+// Monitor, background watches until the third return, the Monitor again — and
+// every event is handed over exactly once.
+func TestStreamWatchSwitchesWithTheHerd(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	var seen []string
+	resume := "last"
+	background := func(want domain.StreamWatch) {
+		t.Helper()
+		seq := appendEvent(t, log, domain.StreamEscalation, time.Now())
+		got := returnsWith(t, app, "--quiet", "--resume", resume)
+		if !strings.Contains(got, fmt.Sprintf("# next resume=%d ", seq)) || !strings.HasSuffix(got, " watch="+string(want)+"\n") {
+			t.Fatalf("want resume=%d watch=%s:\n%s", seq, want, got)
+		}
+		seen = append(seen, eventLines(got)...)
+		resume = fmt.Sprint(seq)
+	}
+	monitor := func(args ...string) {
+		t.Helper()
+		rec := &cursorRecordingLog{Log: log}
+		app.Stream = rec
+		out, stop := startStream(t, app, append([]string{"--quiet"}, args...)...)
+		// Its events must not count towards the next background spell.
+		for range 5 {
+			seq := appendEvent(t, log, domain.StreamTaskUpdated, time.Now())
+			waitForOutput(t, out, fmt.Sprintf("%d ", seq))
+			resume = fmt.Sprint(seq)
+		}
+		if err := stop(); err != nil {
+			t.Fatal(err)
+		}
+		seen = append(seen, eventLines(out.String())...)
+	}
+
+	_, stop := startStream(t, app, "--quiet") // the first Monitor, empty
+	waitForStart(t, log)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	background(domain.StreamWatchBackground)
+	background(domain.StreamWatchBackground)
+	background(domain.StreamWatchMonitor)
+	monitor("--resume", resume)
+	background(domain.StreamWatchBackground)
+
+	if len(seen) != 9 {
+		t.Fatalf("%d events reached the reader, want 9: %q", len(seen), seen)
+	}
+	for i, line := range seen {
+		if !strings.HasPrefix(line, fmt.Sprintf("%d ", i+1)) {
+			t.Fatalf("event %d is %q: lost or repeated", i+1, line)
+		}
+	}
+}

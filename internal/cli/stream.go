@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/0xGosu/herdr-auto-pilot/internal/domain"
@@ -34,7 +36,28 @@ var streamGapRecheck = time.Minute
 // another read at once rather than a poll wait, so a long replay is not paced.
 const streamBatch = 500
 
-// streamOrchestrator is `hap stream orchestrator [--resume N] [--include-self]`.
+// streamBurstWindow is how long a --once watch waits after a line for another
+// one, so a burst is one wake-up; streamBurstMax bounds the wait, or a steady
+// trickle of events would hold back the wake-up for as long as it lasted.
+// Variables so tests can shorten them.
+var (
+	streamBurstWindow = 2 * time.Second
+	streamBurstMax    = 15 * time.Second
+)
+
+// ErrStreamNoEvent is what a --once watch returns when it was stopped before
+// anything arrived. Its own error, and its own exit code (cmd/hap), so a
+// session woken by the exit can tell "nothing happened, start it again" from
+// an event, and both from a command that could not run.
+var ErrStreamNoEvent = errors.New("the watch was stopped before an event arrived")
+
+const streamUsage = "hap stream orchestrator [--resume N|last] [--once] [--quiet] [--kinds LIST] [--include-self]"
+
+// resumeLast is the --resume value that continues after the last acknowledged
+// seq.
+const resumeLast = "last"
+
+// streamOrchestrator is `hap stream orchestrator` (streamUsage).
 //
 // It reads the machine-local event log only (app.Stream), so it needs no
 // running daemon and never touches herdr.
@@ -47,10 +70,26 @@ const streamBatch = 500
 // not yet seen, so events it authored (domain.OrchestratorAuthor, the author a
 // hap command carries under HAP_ACTOR=orchestrator) are suppressed by default.
 // --include-self prints them, for debugging the emitters.
+//
+// A domain.StreamFilter leaves out what is never worth a wake-up, and --once
+// ends the stream after the first burst, for a host that wakes its session when
+// a background command exits. Every line is one write to out, never buffered:
+// a line held back looks exactly like a quiet herd.
+//
+// The orchestrator's own runs also record its position. Starting from N says
+// "everything up to N is handled"; starting at the head says the same of the
+// head, since the reader surveys the herd instead of replaying. What was only
+// PRINTED is never recorded: a line can still be lost on its way to the reader,
+// and `--resume last` must then print it again. Nobody else's run moves the
+// position, or an operator looking at the stream would skip events for the
+// orchestrator.
 func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, args []string) error {
-	const usage = "usage: hap stream orchestrator [--resume N] [--include-self]"
+	const usage = "usage: " + streamUsage
 	fs := flag.NewFlagSet("stream orchestrator", flag.ContinueOnError)
-	resume := fs.Int64("resume", 0, "replay every event after N, then keep following")
+	resumeArg := fs.String("resume", "", "replay every event after N, or after the last acknowledged one (`last`), then keep following")
+	once := fs.Bool("once", false, "wait for the first event, collect what follows it closely, print and exit")
+	quiet := fs.Bool("quiet", false, "leave out the opening head/floor line")
+	kinds := fs.String("kinds", "", "print only these event kinds (comma-separated; `task.*` takes a family)")
 	includeSelf := fs.Bool("include-self", false,
 		"also print the events the orchestrator itself authored (suppressed by default)")
 	fs.SetOutput(out)
@@ -60,9 +99,22 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q (%s)", fs.Arg(0), usage)
 	}
-	resuming := isFlagPassed(fs, "resume")
-	if resuming && *resume < 0 {
-		return fmt.Errorf("--resume takes the last seq you handled, 0 or more (%s)", usage)
+	resuming, fromLast := isFlagPassed(fs, "resume"), *resumeArg == resumeLast
+	var resume int64
+	if resuming && !fromLast {
+		n, err := strconv.ParseInt(*resumeArg, 10, 64)
+		if err != nil || n < 0 {
+			return fmt.Errorf("--resume takes the last seq you handled, 0 or more, or `last` (%s)", usage)
+		}
+		resume = n
+	}
+	var filter domain.StreamFilter
+	if isFlagPassed(fs, "kinds") {
+		f, err := domain.ParseStreamFilter(*kinds)
+		if err != nil {
+			return fmt.Errorf("--kinds: %w", err)
+		}
+		filter = f
 	}
 	if app.Stream == nil {
 		return fmt.Errorf("the orchestrator event log is not available in this process")
@@ -75,11 +127,32 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 	if err != nil {
 		return fmt.Errorf("read the orchestrator event log: %w", err)
 	}
-	fmt.Fprintf(out, "# hap stream orchestrator head=%d floor=%d\n", head, floor)
+	if !*quiet {
+		fmt.Fprintf(out, "# hap stream orchestrator head=%d floor=%d\n", head, floor)
+	}
+	ownRun := app.Author == domain.OrchestratorAuthor
 
-	cursor := head
+	// noticed is set when a line below already told the reader something it has
+	// to act on, which ends a --once watch the way an event does.
+	noticed := false
+	cursor, handled := head, true
 	if resuming {
-		cursor = *resume
+		if fromLast {
+			acked, ok, err := app.Stream.Acknowledged(ctx)
+			if err != nil {
+				return fmt.Errorf("read the acknowledged position: %w", err)
+			}
+			if !ok {
+				fmt.Fprintf(out, "# reset resume=last head=%d (no acknowledged position is recorded; following from the head — re-survey with hap)\n",
+					head)
+				noticed = true
+				acked = head
+			}
+			resume = acked
+		}
+		// `last` only repeats what is already recorded.
+		handled = !fromLast
+		cursor = resume
 		oldest := floor
 		if oldest == 0 {
 			oldest = head + 1 // everything ever written has been pruned
@@ -87,14 +160,34 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 		switch {
 		case cursor > head:
 			// Never wait for a seq that is not coming: the log was reset
-			// underneath the reader's cursor.
+			// underneath the reader's cursor. Nor is that seq a position in
+			// THIS log, so it is not recorded as one.
 			fmt.Fprintf(out, "# reset resume=%d head=%d (the log restarted below your cursor; following from the head — re-survey with hap)\n",
 				cursor, head)
-			cursor = head
+			cursor, handled, noticed = head, false, true
 		case cursor+1 < oldest:
 			fmt.Fprintf(out, "# gap missed=%d..%d (pruned before you resumed — re-survey with hap)\n", cursor+1, oldest-1)
-			cursor = oldest - 1
+			cursor, noticed = oldest-1, true
 		}
+	}
+	if ownRun && handled {
+		position := head
+		if resuming {
+			position = resume
+		}
+		if err := app.Stream.Acknowledge(ctx, position); err != nil {
+			fmt.Fprintf(os.Stderr, "hap stream: could not record seq %d as handled; `--resume last` may repeat events: %v\n", position, err)
+		}
+	}
+	if ownRun && !*once {
+		// The one-shot watches counted so far led to this stream, or were given
+		// up for it: the next one starts its own count.
+		if err := app.Stream.ForgetWatchReturns(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "hap stream: could not reset the count of one-shot watches: %v\n", err)
+		}
+	}
+	shows := func(ev domain.StreamEvent) bool {
+		return (*includeSelf || ev.Author != domain.OrchestratorAuthor) && filter.Shows(ev)
 	}
 
 	var lastErr string
@@ -117,9 +210,38 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 	// Monitor died while only the orchestrator was acting follows the log until
 	// the next event someone else writes — the limit a genuinely idle stream
 	// always had, and closing it would mean a heartbeat on every quiet one.
+	//
+	// Everything above holds for an event the filter leaves out, too.
+	//
+	// burstStart and lastLine time the burst a --once watch collects. Only what
+	// was PRINTED moves them: a filtered event neither ends the wait for the
+	// first line nor extends the one after it.
+	var burstStart, lastLine time.Time
+	printed := func() {
+		lastLine = time.Now()
+		if burstStart.IsZero() {
+			burstStart = lastLine
+		}
+	}
+	if noticed {
+		printed()
+	}
 	write := func(text string) bool {
 		_, err := io.WriteString(out, text)
+		if err == nil {
+			printed()
+		}
 		return err == nil
+	}
+	// stopped ends the stream when its context does.
+	stopped := func() error {
+		switch {
+		case !*once:
+			return nil
+		case burstStart.IsZero():
+			return fmt.Errorf("%w; start it again with --resume %d", ErrStreamNoEvent, cursor)
+		}
+		return finishOnce(ctx, app, out, cursor, shows, ownRun)
 	}
 	// settled means the previous read came back empty AND its gap check found
 	// nothing, so the cursor had reached the head. From there an empty read
@@ -150,7 +272,7 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 		if err != nil {
 			settled = false
 			if ctx.Err() != nil {
-				return nil
+				return stopped()
 			}
 			// A transient read failure (a busy database) must not end a stream
 			// an agent is watching; say it once per distinct error and retry.
@@ -171,12 +293,20 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 		// orchestrator alone wrote, and would end the no-wait replay mid-stream
 		// on a full batch it happened to author.
 		for _, ev := range evs {
-			if *includeSelf || ev.Author != domain.OrchestratorAuthor {
+			if shows(ev) {
 				if !write(ev.Line() + "\n") {
 					return nil // the reader went away
 				}
 			}
 			cursor = ev.Seq
+		}
+		// How long a --once watch still waits for the burst to go on.
+		var left time.Duration
+		if *once && !burstStart.IsZero() {
+			left = min(streamBurstWindow-time.Since(lastLine), streamBurstMax-time.Since(burstStart))
+			if left <= 0 {
+				return finishOnce(ctx, app, out, cursor, shows, ownRun)
+			}
 		}
 		if len(evs) == streamBatch {
 			continue
@@ -187,12 +317,50 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 		} else if time.Since(lastEventAt) >= streamIdleAfter {
 			wait = streamIdlePollInterval
 		}
+		if left > 0 {
+			wait = min(wait, left)
+		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return stopped()
 		case <-time.After(wait):
 		}
 	}
+}
+
+// finishOnce ends a --once watch that printed something, with a line saying
+// where to resume and how to watch next, so the session has to work out
+// neither. Only the orchestrator's own returns are counted (a "# gap" is one
+// too: it wakes the session all the same), so only it is told how to watch.
+//
+// resume is the CURSOR, past any event that was left out, not the last printed
+// seq. The counts are advice: a log that cannot be read for them still yields
+// the line, since the seq is what the reader cannot do without.
+func finishOnce(ctx context.Context, app *frontend.App, out io.Writer, cursor int64,
+	shows func(domain.StreamEvent) bool, ownRun bool) error {
+	ctx = context.WithoutCancel(ctx) // the watch may be ending because it was stopped
+	now := time.Now()
+	since := now.Add(-domain.StreamBusyWindow)
+	watch := ""
+	if ownRun {
+		n, err := app.Stream.NoteWatchReturn(ctx, now, since)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hap stream: could not count this watch: %v\n", err)
+		}
+		watch = " watch=" + string(domain.NextStreamWatch(n))
+	}
+	recent, err := app.Stream.RecordedSince(ctx, since)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hap stream: could not count the last hour's events: %v\n", err)
+	}
+	events := 0
+	for _, ev := range recent {
+		if ev.Seq <= cursor && shows(ev) {
+			events++
+		}
+	}
+	fmt.Fprintf(out, "# next resume=%d events_last_hour=%d%s\n", cursor, events, watch)
+	return nil
 }
 
 // prunedUnder reports the last seq of events pruned beneath the cursor that

@@ -13,6 +13,14 @@ func SetStreamPollInterval(d time.Duration) func() {
 	return func() { streamPollInterval = prev }
 }
 
+// SetStreamBurst shortens how long a --once watch collects a burst, returning
+// a function restoring the previous values.
+func SetStreamBurst(window, limit time.Duration) func() {
+	prevWindow, prevLimit := streamBurstWindow, streamBurstMax
+	streamBurstWindow, streamBurstMax = window, limit
+	return func() { streamBurstWindow, streamBurstMax = prevWindow, prevLimit }
+}
+
 // SetDeprecationOutput redirects the "this verb moved" note, which normally
 // goes to stderr so it cannot corrupt the tab-separated listings these verbs
 // print. It returns a function restoring the previous writer.

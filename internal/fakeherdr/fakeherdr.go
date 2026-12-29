@@ -672,6 +672,13 @@ case "$1 $2" in
     fi
     ;;
   "workspace create"|"tab create")
+    if [ -e %q.createfails ]; then
+      echo "fake herdr: induced create failure" >&2
+      exit 1
+    fi
+    if [ -e %q.nopaneenv ]; then
+      case " $* " in *" --env "*) echo "unknown option: --env" >&2; exit 2 ;; esac
+    fi
     cat %q.created 2>/dev/null
     ;;
   "agent start")
@@ -684,7 +691,7 @@ case "$1 $2" in
 esac
 exit 0
 `, f.LogPath, f.FailFlag, f.LegacyFlag, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile,
-		f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile)
+		f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile, f.PaneFile)
 	if err := os.WriteFile(f.BinPath, []byte(script), 0o700); err != nil {
 		return nil, err
 	}
@@ -750,6 +757,17 @@ func (f *FakeCLI) SetAgentListSequence(responses ...string) error {
 		}
 	}
 	return nil
+}
+
+// SetNoPaneEnv makes `workspace create` and `tab create` refuse --env, as a
+// herdr that does not know the option does (exit 2).
+func (f *FakeCLI) SetNoPaneEnv() error {
+	return os.WriteFile(f.PaneFile+".nopaneenv", nil, 0o600)
+}
+
+// SetCreateFails makes `workspace create` and `tab create` fail (exit 1).
+func (f *FakeCLI) SetCreateFails() error {
+	return os.WriteFile(f.PaneFile+".createfails", nil, 0o600)
 }
 
 // SetWorkspaceList sets the raw JSON `workspace list` returns.

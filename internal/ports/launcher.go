@@ -26,8 +26,11 @@ type AgentLauncher interface {
 	AgentByName(ctx context.Context, name string) (domain.AgentTransition, bool, error)
 	// NewPaneInWorkspace opens a fresh pane at a shell prompt in the workspace
 	// labelled workspaceLabel — creating the workspace when none has that
-	// label — with cwd as its working directory, and returns its pane id.
-	NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, cwd string) (paneID string, err error)
+	// label — with cwd as its working directory, and returns its pane id. env
+	// ("KEY=VALUE" each) is set in the pane's shell, and so in an agent started
+	// there. A herdr that cannot set it opens the pane without: env is for
+	// settings an agent is better off with, never for one it depends on.
+	NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, cwd string, env []string) (paneID string, err error)
 	// StartAgent starts an interactive agent of the given kind in paneID under
 	// name, passing args to the agent, and returns once herdr reports it
 	// ready for input.

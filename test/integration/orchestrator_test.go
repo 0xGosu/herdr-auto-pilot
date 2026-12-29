@@ -49,16 +49,24 @@ func TestRealAgentLauncherShapes(t *testing.T) {
 	label := "hap-itest-orch-" + strconv.FormatInt(time.Now().UnixNano()%1_000_000, 36)
 	t.Cleanup(func() { closeWorkspacesLabelled(t, cli, label) })
 	cwd := t.TempDir()
-	first, err := cli.NewPaneInWorkspace(ctx, label, "orchestrator", cwd)
+	const envKV = "HAP_ITEST_PANE_ENV=reached-the-shell"
+	first, err := cli.NewPaneInWorkspace(ctx, label, "orchestrator", cwd, []string{envKV})
 	if err != nil {
 		t.Fatalf("creating the labelled workspace: %v", err)
 	}
-	second, err := cli.NewPaneInWorkspace(ctx, label, "orchestrator", cwd)
+	second, err := cli.NewPaneInWorkspace(ctx, label, "orchestrator", cwd, []string{envKV})
 	if err != nil {
 		t.Fatalf("opening a tab in the labelled workspace: %v", err)
 	}
 	if first == "" || first == second {
 		t.Fatalf("pane ids %q and %q: want two distinct panes", first, second)
+	}
+	// Both verbs must carry the variable into the shell an agent starts from.
+	for _, pane := range []string{first, second} {
+		if err := cli.Send(ctx, pane, `echo "env:$HAP_ITEST_PANE_ENV:"`); err != nil {
+			t.Fatal(err)
+		}
+		waitForPaneText(t, cli, pane, "env:reached-the-shell:")
 	}
 	a, err := cli.PaneInfo(ctx, first)
 	if err != nil {

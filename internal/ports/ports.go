@@ -303,6 +303,18 @@ type StreamLog interface {
 	Prune(ctx context.Context, cutoff time.Time) (int64, error)
 	// ForgetMarks removes the dedupe marks under prefix that keep rejects.
 	ForgetMarks(ctx context.Context, prefix string, keep func(key string) bool) (int64, error)
+	// RecordedSince returns the events recorded at or after at, oldest first.
+	RecordedSince(ctx context.Context, at time.Time) ([]domain.StreamEvent, error)
+	// Acknowledge records that the orchestrator handled everything up to seq.
+	// It never moves back.
+	Acknowledge(ctx context.Context, seq int64) error
+	// Acknowledged is the last acknowledged seq, and false when none is.
+	Acknowledged(ctx context.Context) (seq int64, ok bool, err error)
+	// NoteWatchReturn records that a one-shot watch returned at at, forgets
+	// the returns before since, and reports how many are left.
+	NoteWatchReturn(ctx context.Context, at, since time.Time) (int, error)
+	// ForgetWatchReturns drops every recorded return.
+	ForgetWatchReturns(ctx context.Context) error
 }
 
 // ChatLog is this machine's chat messages (internal/chatlog).
