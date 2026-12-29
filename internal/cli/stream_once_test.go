@@ -431,8 +431,13 @@ func TestStreamEndsWhenItsLogIsReplaced(t *testing.T) {
 					t.Fatalf("a log nobody touched ended the watch: %v", err)
 				default:
 				}
-				if err := os.Rename(log.Path(), log.Path()+".old"); err != nil {
-					t.Fatal(err)
+				// All three files: a new database that found the old -shm would
+				// truncate it under the watch, which has it mapped (SIGBUS).
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					err := os.Rename(log.Path()+suffix, log.Path()+".old"+suffix)
+					if err != nil && (suffix == "" || !errors.Is(err, os.ErrNotExist)) {
+						t.Fatal(err)
+					}
 				}
 				if recreated {
 					fresh := streamlog.InStateDir(app.StateDir)
