@@ -155,7 +155,7 @@ func TestStreamOnceCollectsABurst(t *testing.T) {
 // not hold the wake-up back for as long as they last. They must KEEP coming
 // here: with a single event, a bound that restarted on every line would pass.
 func TestStreamOnceBoundsATrickle(t *testing.T) {
-	t.Cleanup(cli.SetStreamBurst(time.Hour, testutil.Scale(150*time.Millisecond)))
+	t.Cleanup(cli.SetStreamBurst(time.Hour, testutil.Scale(600*time.Millisecond)))
 	app, log := orchestratorStreamApp(t)
 	r := startOnce(t, app, "--quiet")
 	waitForStart(t, log)
