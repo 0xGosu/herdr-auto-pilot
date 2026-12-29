@@ -124,8 +124,18 @@ func main() {
 		if !errors.Is(err, cli.ErrUnhealthy) {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
+}
+
+// exitCode is the status a failed command exits with. 2 is left to usage; 3
+// says a `hap stream orchestrator --once` watch ended without an event, which
+// whoever it wakes must be able to tell from a command that failed.
+func exitCode(err error) int {
+	if errors.Is(err, cli.ErrStreamNoEvent) {
+		return 3
+	}
+	return 1
 }
 
 // runSkill serves `hap skill` / `hap --skill`: with no arguments (or the

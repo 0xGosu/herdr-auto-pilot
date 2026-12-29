@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ type orchLauncher struct {
 	named     map[string]domain.AgentTransition
 	visible   string
 	created   []string
+	paneEnv   []string
 	started   [][]string
 	closed    []string
 	lookups   int
@@ -56,10 +58,11 @@ func (l *orchLauncher) AgentByName(_ context.Context, name string) (domain.Agent
 	return a, ok, nil
 }
 
-func (l *orchLauncher) NewPaneInWorkspace(_ context.Context, workspace, tab, cwd string) (string, error) {
+func (l *orchLauncher) NewPaneInWorkspace(_ context.Context, workspace, tab, cwd string, env []string) (string, error) {
 	l.lmu.Lock()
 	defer l.lmu.Unlock()
 	l.created = append(l.created, workspace+"|"+tab+"|"+cwd)
+	l.paneEnv = append(l.paneEnv, env...)
 	return "wO:p1", nil
 }
 
@@ -213,6 +216,12 @@ func TestOrchestratorIsStartedNamedDisabledAndBriefed(t *testing.T) {
 	}
 	if len(started) != 1 || strings.Join(started[0], " ") != "claude --model opus" {
 		t.Errorf("agent starts = %q, want one of kind claude with --model opus", started)
+	}
+	l.lmu.Lock()
+	paneEnv := slices.Clone(l.paneEnv)
+	l.lmu.Unlock()
+	if want := []string{"CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1"}; !slices.Equal(paneEnv, want) {
+		t.Errorf("the session's pane got env %q, want %q", paneEnv, want)
 	}
 	id := h.daemon.orchestratorIdentity()
 	if id.PaneID != "wO:p1" || id.TerminalID != "term_orch" || !id.Briefed {
@@ -685,9 +694,22 @@ func TestOrchestratorBriefShape(t *testing.T) {
 		// leaves the agents calling a name nobody hears.
 		"`@orchestrator@<machine>`", "never to acknowledge",
 		"or post it in chat",
+		// Both forms of the watch, and the rule for moving between them: a
+		// session in an operator's own directory has no skill to read it in.
+		"`hap stream orchestrator --quiet`", "`hap stream orchestrator --quiet --once --resume <seq>`",
+		"`run_in_background`", "`watch=`", "3 times within 60 minutes", "`--resume last`",
+		"exactly one stream watch is running", "small background commands",
 	} {
 		if !strings.Contains(orchestratorBrief, want) {
 			t.Errorf("the brief does not mention %s", want)
+		}
+	}
+	// A first watch records everything before it as handled, which only a survey
+	// made AFTER it makes true.
+	for name, text := range map[string]string{"brief": orchestratorBrief, "wake message": orchestratorWakeNudge} {
+		watch, survey := strings.Index(text, "`hap stream orchestrator --quiet`"), strings.Index(text, "`hap status`, ")
+		if watch < 0 || survey < watch {
+			t.Errorf("the %s surveys the herd (at %d) before it starts the watch (at %d)", name, survey, watch)
 		}
 	}
 	// The stream prints nothing for the orchestrator's own events — no notice
@@ -1248,7 +1270,7 @@ func TestOrchestratorModeOffPassCreatesNothing(t *testing.T) {
 // tools to stand down and re-arm, the HAP_ACTOR prefix, the PATH fallback, and
 // the wake's fresh (non-resumed) Monitor.
 func TestOrchestratorDormancyMessageShape(t *testing.T) {
-	for _, want := range []string{"TaskStop", "CronDelete", "CronList", "`hap stream orchestrator`",
+	for _, want := range []string{"TaskStop", "CronDelete", "CronList", "`hap stream orchestrator`", "background command",
 		"`hap chat channel stream`", dormantMarker} {
 		if !strings.Contains(orchestratorDormantNudge, want) {
 			t.Errorf("the dormant message does not mention %s", want)
@@ -1256,7 +1278,8 @@ func TestOrchestratorDormancyMessageShape(t *testing.T) {
 	}
 	for _, want := range []string{"CronCreate", "CronList", "TaskStop", "`hap stream orchestrator`", "without `--resume`",
 		"`HAP_ACTOR=orchestrator`", "{self}", "{skills}", "`hap escalations`", wakeMarker,
-		"`hap chat channel read \"#<name>\"`"} {
+		"`hap chat channel read \"#<name>\"`", "FRESH Monitor",
+		"`hap stream orchestrator --quiet --once --resume last`", "`watch=monitor|background`"} {
 		if !strings.Contains(orchestratorWakeNudge, want) {
 			t.Errorf("the wake message does not mention %s", want)
 		}

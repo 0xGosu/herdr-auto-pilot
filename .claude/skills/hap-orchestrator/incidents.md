@@ -53,7 +53,7 @@ hap daemon --ensure
 hap version && hap status | head -4
 ```
 
-Then **restart the event stream** so it runs the new binary, resuming from the
+Then **restart your stream watch** so it runs the new binary, resuming from the
 last seq you handled. Expect a brief daemon restart; agents keep working.
 
 ## quota pressure

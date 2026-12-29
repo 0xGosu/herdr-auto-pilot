@@ -236,3 +236,38 @@ func TestMarksOutlivePruneUntilForgotten(t *testing.T) {
 		}
 	}
 }
+
+// The acknowledged position only moves forward, and outlives the events.
+func TestAcknowledgedPositionNeverMovesBack(t *testing.T) {
+	ctx := t.Context()
+	l := newLog(t)
+	if _, ok, err := l.Acknowledged(ctx); err != nil || ok {
+		t.Fatalf("a fresh log has a position (ok=%v, %v)", ok, err)
+	}
+	for _, step := range []struct{ ack, want int64 }{{0, 0}, {7, 7}, {3, 7}, {9, 9}} {
+		if err := l.Acknowledge(ctx, step.ack); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := l.Acknowledged(ctx); err != nil || !ok || got != step.want {
+			t.Fatalf("after Acknowledge(%d): %d, %v, %v; want %d", step.ack, got, ok, err, step.want)
+		}
+	}
+}
+
+func TestWatchReturnsCountWithinTheWindow(t *testing.T) {
+	ctx := t.Context()
+	l := newLog(t)
+	start := time.Now()
+	for i, want := range []int{1, 2, 3, 3} { // the fourth pushes the first out
+		at := start.Add(time.Duration(i) * 25 * time.Minute)
+		if n, err := l.NoteWatchReturn(ctx, at, at.Add(-time.Hour)); err != nil || n != want {
+			t.Fatalf("return %d counted %d (%v), want %d", i, n, err, want)
+		}
+	}
+	if err := l.ForgetWatchReturns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.NoteWatchReturn(ctx, start, start.Add(-time.Hour)); err != nil || n != 1 {
+		t.Fatalf("after forgetting: %d, %v; want 1", n, err)
+	}
+}

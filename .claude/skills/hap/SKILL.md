@@ -1503,7 +1503,8 @@ compared by raw screen text, and hap leaves anything it cannot prove.
 ### the orchestrator event stream
 
 `hap stream orchestrator` prints one line per change, as it happens, until
-interrupted — built for an agent to watch (Claude's `Monitor` tool) and react:
+interrupted — built for an agent to watch and react to, in Claude's `Monitor`
+tool or, with `--once`, as a background command that wakes it by exiting:
 
 ```
 # hap stream orchestrator head=1023 floor=12
@@ -1529,6 +1530,12 @@ interrupted — built for an agent to watch (Claude's `Monitor` tool) and react:
   `acceptEdits`); never on `plan`, never on codex (its `default` is already
   unrestricted), and never on a mode a `hap mode` command set — that mode is
   the setter's choice, and the daemon's matching reading is not re-announced.
+  A line **without** `promote=` asks for nothing, so it is left out unless
+  `--kinds` names `agent.mode`.
+- **`--kinds LIST`** prints only what it names: kinds, families (`task.*`,
+  `escalation.*`) or `*`, comma-separated. It replaces the default filter. Never
+  filter with `grep` or `awk` behind the stream: they hold lines back in a pipe,
+  while hap writes each one at once.
 - **An escalation is announced once auto-accept has left it for a human** — up to
   a minute after it was raised under full self-prompting, or once its threshold
   passed under timed auto-accept (a row with no suggestion: at the next sweep).
@@ -1541,7 +1548,27 @@ interrupted — built for an agent to watch (Claude's `Monitor` tool) and react:
   replays everything after N (the last seq you handled) first. Events are kept 7
   days; events you had not reached when they were pruned — at resume or while
   reading — print `# gap missed=A..B`, and a cursor above the head prints
-  `# reset …` — re-survey with the CLI in both cases.
+  `# reset …` — re-survey with the CLI in both cases. `--quiet` leaves out the
+  opening `# hap stream … head=N` line, never these two.
+- **`--resume last`** continues after the last event the orchestrator
+  **acknowledged**, for a session that lost its seq. `--resume N` acknowledges
+  everything up to N, a start without `--resume` everything so far; an event that
+  was only printed is not acknowledged, so it is printed again. Only the
+  orchestrator's own runs move the position. With none recorded it prints
+  `# reset resume=last …`, follows from the head and records it.
+- **`--once`** blocks until the first event, collects what follows within 2
+  seconds (15 at most), prints it and exits 0. Exit code 3 means it was stopped
+  before an event, 1 that it could not read the log
+  or the log was replaced under it (the error says what to do). The last line says how to go on:
+
+  ```
+  # next resume=1026 events_last_hour=3 watch=background
+  ```
+
+  `watch=` (orchestrator only) is `background` for the same command again, or
+  `monitor` once it has returned 3 times within 60 minutes: from there a stream
+  left open in the Monitor tool is cheaper. A Monitor that runs its full time
+  without a line means the herd is quiet again: go back to `--once`.
 - **Your own actions are not printed** — events `by=orchestrator` are
   suppressed, so the stream carries only what you have not already done
   yourself. They still take their sequence numbers, so `--resume` never replays
@@ -1575,9 +1602,9 @@ hap config set full_self_prompting.orchestrator_agent_command --preset claude
   `hap skill install` puts the **hap** skill wherever you like; `hap-orchestrator`
   is installed only into hap's own directory.
 - Once its composer is ready the daemon sends it a brief (load the
-  `hap-orchestrator` skill, `herdr --skill`, run `Monitor` on `hap stream orchestrator`
-  — armed with the longest timeout the host allows, re-armed with `--resume` when it
-  expires — schedule an hourly
+  `hap-orchestrator` skill, `herdr --skill`, watch `hap stream orchestrator`
+  — with `Monitor` while the herd is busy, with a background `--once` command while
+  it is quiet, always resuming from the last seq — schedule an hourly
   `CronCreate` health check of `hap status` / `hap agents` that restarts a stopped
   daemon with `hap daemon --ensure` — and how to act: **carry ordinary work to
   completion**, escalate only the irreversible, and treat a repo's `AUTO.md` as
@@ -1593,14 +1620,18 @@ hap config set full_self_prompting.orchestrator_agent_command --preset claude
 - The first word of the command names the agent **kind** (only `claude`); herdr
   runs its own binary, so the words after it are all that reach the agent. No
   `-p` — the session is interactive.
+- It is started with `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`, so Claude Code
+  does not stop its background watch when the machine runs low on memory. No other
+  agent gets it. A session that was already running, or that hap adopted, does not
+  have it until it is restarted.
 - Re-created when it disappears, at most 3 times an hour; never while paused,
   with the mode off, or after the mode stood down at a `[limits]` ceiling. hap
   never closes it — turning the mode off leaves it running.
 - **It sleeps while the mode is off.** When full self-prompting turns off (or
   stands down at a ceiling), hap types a message into the session telling it to
-  stop its stream Monitor and delete its hourly cron, so an idle herd costs no
+  stop its stream watch and delete its hourly cron, so an idle herd costs no
   tokens; when the mode comes back on, hap tells the same session to wake —
-  re-survey, arm a fresh Monitor and re-create the cron. Both messages wait while
+  arm a fresh Monitor, re-survey and re-create the cron. Both messages wait while
   the herd is paused, go out only once the composer is ready, and go only to a
   session hap briefed itself (never an adopted one). hap still knows its own
   session after losing track of it — a moved pane (same terminal), or a lost

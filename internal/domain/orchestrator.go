@@ -71,6 +71,22 @@ func OrchestratorLaunch(argv []string) (kind string, args []string, err error) {
 	return OrchestratorAgentKind, append([]string(nil), argv[1:]...), nil
 }
 
+// OrchestratorEnv is the environment ("KEY=VALUE" each) an orchestrator session
+// of this kind is started with.
+//
+// Claude Code stops an idle session's background shell commands when the
+// machine runs low on memory. An orchestrator waiting for an event is idle by
+// design, so its watch — one small `hap stream` process, which frees next to
+// nothing — is the typical victim. Only the environment that STARTS claude
+// counts, hence the pane's. Only the orchestrator gets it: the background
+// commands of an agent that builds and tests are what that protection is for.
+func OrchestratorEnv(kind string) []string {
+	if kind != OrchestratorAgentKind {
+		return nil
+	}
+	return []string{"CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1"}
+}
+
 // OrchestratorIdentity is the herdr session the daemon started (or adopted) as
 // the orchestrator, persisted in the state directory so the daemon recognizes
 // it from its very first event after a restart.
@@ -88,7 +104,7 @@ type OrchestratorIdentity struct {
 	Briefed       bool `json:"briefed"`
 	BriefAttempts int  `json:"brief_attempts,omitempty"`
 	// Dormant is which dormancy message was last DELIVERED: true once the
-	// session was told to stand its Monitor and cron down because full
+	// session was told to stand its watch and cron down because full
 	// self-prompting went off, false again once it was told to wake. Persisted,
 	// so a daemon restarted between the two still knows a wake is owed.
 	//

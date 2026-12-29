@@ -148,6 +148,10 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   `withoutOrchestrator`); identity is `<state>/orchestrator.json`,
   never the name, and other machines read it from `nodes.orchestrator_pane`; created only fail-closed
   (`domain.OrchestratorLaunch`, `orchestratorPermitted`).
+- Orchestrator stream (`cli.streamOrchestrator`): `domain.StreamFilter` and the self-author check act at the PRINT step only
+  (cursor, gap and `settled` count the raw batch). A position is recorded on START (`Acknowledge`), never on print, and only
+  by a run authored `orchestrator`; a `# reset` records the head only when nothing is recorded. `--once` counts returns, not events. The switching rule is said in the brief, both dormancy
+  messages and `watchers.md`; the threshold is `domain.NextStreamWatch`.
 - A generated task may not name another agent (`domain.StripForeignAgentGeneratedLines`, node-local
   `AgentNames`, all-dropped branch above `declined`).
 
@@ -455,6 +459,7 @@ points. **Test traps:** push cases must satisfy `parkedAndSettled` (pin the list
   means resubscribe + resync. Only agent panes get status subscriptions.
 - Agent names: `[a-z][a-z0-9_-]{0,31}`, unique. `agent prompt` right after `agent start` may land without
   submitting — don't remove the status-gated retry-Enter loop in `CLI.send`.
+- `workspace create` / `tab create` take `--env K=V` (herdr 0.9.5); an unknown option exits 2 before anything is opened.
 - `HERDR_BIN_PATH` / `HERDR_SOCKET_PATH` override the binary and events socket.
 - Plugin installs (herdr 0.9.5): `<config>/herdr/plugins/github-installations/<id>-<hash>/<generation>/checkout`
   (before: `plugins/github/<id>-<hash>`, reinstalled in place — and that legacy dir is never cleaned up, so a

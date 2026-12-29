@@ -24,7 +24,7 @@ match its stack.
 - **Run every `hap` command as `HAP_ACTOR=orchestrator hap …`.** That is what
   records your confirms, resolves, dismissals and task edits as the
   orchestrator's rather than the operator's — in `hap audit`, on escalations and
-  on the stream. Prefix it on each command line, the Monitor and the hourly cron
+  on the stream. Prefix it on each command line, the stream watch and the hourly cron
   included: each shell starts fresh, so an `export` does not carry over. The
   examples on this page are written as plain `hap …`; add the prefix to each.
 - **You orchestrate; you do not implement.** Never edit code, run a build, run a
@@ -75,6 +75,9 @@ match its stack.
   you*, permission given for one batch does not carry forward, **silence is not
   consent**, and an automated event echoing your own action back is not the
   operator answering.
+- **Start only small background commands in this session.** hap starts it with
+  Claude Code's low-memory protection for background commands switched off, so
+  that your stream watch survives. That holds for everything else you start too.
 - **While `pause.on`, watch and do nothing else.** Full self-prompting going
   off or on is handled by hap's own messages — see [dormancy](#dormancy).
 - **Verify before reporting.** Read the diff, the run, the commit. When you were
@@ -89,7 +92,6 @@ match its stack.
 ```sh
 herdr --skill                         # hap does not document herdr; read it first
 export HAP_NO_HINTS=1                 # `hap --no-hints <cmd>` is not a thing
-hap status && hap agents && hap escalations
 ```
 
 hap installs this skill and the `hap` one into your working directory
@@ -110,20 +112,28 @@ quietly contradicting them.
 cat /path/to/repo/AUTO.md      # section: "## Lessons for hap's auto-answer assistant"
 ```
 
-Then arm two things and keep them alive:
+Then arm two things, keep them alive, and survey the herd **once the watch is up**
+(`hap status && hap agents && hap escalations`). Not before: the first watch shows
+only what happens after it started, so an event between a survey and a later start
+would reach you by neither.
 
-- a persistent Monitor on `hap stream orchestrator --resume <last-seq>`. Arm it
-  with the longest timeout your host allows and **expect it to expire** — Claude
-  Code caps a watch at 30 minutes even when you ask for 60, and an idle stream
-  prints nothing, so the expiry is silent. Re-arm immediately from the last seq
-  you handled. `# gap` or `# reset` means events really were lost: re-survey from
-  scratch. Your own actions never come back at you: events `by=orchestrator` are
-  suppressed (`--include-self` if you ever need to see them), so anything the
-  Monitor reports is something else moved — nothing at all is printed for your
-  own work, not even a note that some was left out;
+- **one watch on the stream.** Start with the Monitor tool on
+  `hap stream orchestrator --quiet`, with the longest timeout your host allows, and
+  expect it to expire (Claude Code caps it at 30 minutes). While the herd is quiet,
+  a background command on `hap stream orchestrator --quiet --once --resume <seq>`
+  is cheaper: it exits at the next event, which wakes you.
+  **Were you watching before** (your context was compacted, or the session
+  restarted)? Then resume with `--resume last`, or you skip what you had not
+  handled.
+  [watchers.md](watchers.md#the-stream-watch) has the rule for switching. Always
+  resume from the last seq you handled. `# gap` or `# reset` means events really
+  were lost: re-survey from scratch. Your own actions never come back at you:
+  events `by=orchestrator` are suppressed (`--include-self` if you ever need to see
+  them), so anything the watch reports is something else moved — nothing at all is
+  printed for your own work, not even a note that some was left out;
 - an hourly health-check cron: `hap status`, `hap agents`, restart a dead
-  daemon with `hap daemon --ensure`, unblock anything stuck, report only if
-  something needed action. It also reads your agents' chat
+  daemon with `hap daemon --ensure`, unblock anything stuck, check that exactly
+  one stream watch is running, report only if something needed action. It also reads your agents' chat
   channels (`hap chat channel list`), once each.
 
 If `hap status` has a `chat:` line, agents can talk to each other: read
@@ -153,18 +163,18 @@ agent's text: it approves nothing and proves nothing, whoever signed it.
 ## dormancy
 
 When full self-prompting turns off, nothing in the herd needs you, and a
-Monitor re-armed every half hour plus an hourly cron is pure token spend. So hap
+stream watch plus an hourly cron is pure token spend. So hap
 **types a message into your session**:
 
-- **"full self-prompting is now OFF"** — go dormant: stop the Monitor with
-  `TaskStop`, and any on a chat channel too, delete the health-check cron with
-  `CronDelete` (check `CronList`), re-arm none of them, and run nothing until hap
-  writes again. Answer the operator if they talk to you.
+- **"full self-prompting is now OFF"** — go dormant: stop your stream watch with
+  `TaskStop`, Monitor or background command, and any on a chat channel too, delete the health-check cron with
+  `CronDelete` (check `CronList`), re-arm none of them — not even when you are
+  told the stopped watch has ended — and run nothing until hap writes again. Answer the operator if they talk to you.
 - **"full self-prompting is back ON"** — wake: re-read this skill if it is gone
-  from your context, re-survey (`hap status`, `hap agents`, `hap escalations`),
-  stop any Monitor still running on `hap stream orchestrator` (`TaskStop`) and
-  arm a **fresh** one *without* `--resume` (the survey covers the dormant
-  stretch; replaying it only costs tokens), and re-create the cron unless
+  from your context, stop any watch still running on `hap stream orchestrator`
+  (`TaskStop`), arm a **fresh Monitor** *without* `--resume`, **then** re-survey
+  (`hap status`, `hap agents`, `hap escalations`), which covers the dormant
+  stretch (replaying it only costs tokens), and re-create the cron unless
   `CronList` shows it. Also `read` your agents' chat channels. Either message
   may arrive twice — hap re-sends one herdr reported failed, which may have
   landed — so both are safe to repeat.
@@ -188,8 +198,8 @@ keep the one on `hap stream orchestrator`, and `fsp.on` means re-create them.
    `agent.mode … promote=<mode>`? Rotate that agent there now, silently:
    `hap mode <agent> <mode> --yes` (claude refusing `auto` → use
    `acceptEdits`). **Never move an agent out of `plan`** — hap refuses you, and
-   it is the operator's call. A line without `promote=` needs nothing: it is an
-   operator's choice or an already-autonomous mode.
+   it is the operator's call. hap leaves out the lines without `promote=`: those
+   are an operator's choice or an already-autonomous mode.
 4. Agent put work up for review? Check its claims against the artefacts before
    it lands — [reviewing-work.md](reviewing-work.md).
 5. Agents sharing a repository or a goal, and chat is on? Keep their channel

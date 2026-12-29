@@ -22,15 +22,51 @@ while ...; do hap escalations; sleep; done          # the stream says it
 
 ## the two that are always on
 
-**The event stream**, as a persistent Monitor. Arm it with the longest timeout
-your host allows and **expect it to expire** — Claude Code caps a watch at 30
-minutes even when you ask for 60, and an idle stream prints nothing, so the
-expiry is silent and you will not be told. Remember the last seq and re-arm
-immediately; also restart it after any daemon upgrade so it runs the new binary:
+### the stream watch
 
-```sh
-hap stream orchestrator --resume <last-seq>
-```
+**Exactly one watch on `hap stream orchestrator`**, in one of two forms. Neither is
+better in all cases, so you switch as the herd gets busy or quiet:
+
+| | Monitor | background command |
+|---|---|---|
+| start it with | the Monitor tool, longest timeout your host allows | the Bash tool, `run_in_background` |
+| command | `hap stream orchestrator --quiet --resume <seq>` | `hap stream orchestrator --quiet --once --resume <seq>` |
+| wakes you | for each line, and when it expires | once, when it exits after an event |
+| costs | a re-arm every 30 minutes (Claude Code's cap) | a read and a restart per event |
+| best when | busy | quiet |
+
+1. **Start with the Monitor.** At first setup and after a wake: without `--resume`,
+   and survey the herd only once it is up, so nothing falls between the two. After
+   a compaction or a session restart: `--resume last`.
+2. **Monitor → background:** it ran its full time without printing a line. If it
+   did print events, arm the Monitor again.
+3. **Background → Monitor:** it returned 3 times within 60 minutes. hap counts for
+   you: the last line of its output names the next watch.
+
+   ```
+   # next resume=78 events_last_hour=5 watch=monitor
+   ```
+
+   Handle the events first, then start what `watch=` names from the `resume=` seq.
+   Exit code 3, or your host stopping it, means no event arrived: start it again.
+   Exit code 1 means it could not read the event log, or the log was replaced under
+   it: do what the error says and check `hap status` first.
+4. **One at a time.** Stop the old one before you start the other.
+
+A host that cannot wake you when a background command exits: Monitor only.
+
+**Which `--resume`.** `--resume N`, the last seq you handled: it replays what came
+after N and tells hap that everything up to N is handled. `--resume last` continues
+after the last seq you told hap, for when you have none: the watch printed nothing,
+or your context was compacted. After a watch that did print, it would print those
+events again. Restart the watch after any daemon upgrade, so it runs the new binary.
+
+**No shell filter behind it.** `grep` and `awk` hold lines back in a pipe, and a
+held-back event looks exactly like a quiet herd: a Monitor once expired "with no
+events" six minutes after one had arrived. hap filters itself: `--quiet` drops the
+opening line, and `agent.mode` lines without `promote=` are left out already. Do
+not put `--kinds` on this watch: it replaces that default, and an event it leaves
+out (`pause.on`, `daemon.started`, a `promote=`) counts as handled once you resume.
 
 `# gap` and `# reset` mean events really were lost — re-survey the herd from
 scratch. Events you authored print nothing at all, so every line is something
@@ -38,9 +74,18 @@ you have not done yourself. Speak up for real events only — `escalation`, `tas
 and gap/reset. `agent.mode … promote=<mode>` is acted on, not reported: run
 `hap mode <agent> <mode> --yes` (see the loop in SKILL.md).
 
+### the hourly health check
+
 **An hourly health check**, as a cron: `hap status` and `hap agents`; if paused,
 only watch; start a dead daemon with `hap daemon --ensure`; read the screen of
 anything stuck and unblock it; `read` your agents' chat channels; report only if something needed action.
+It matters whichever watch you use: the stream reports what hap sees, not a CI job
+that failed while its agent still waits for it.
+
+It also checks that **exactly one stream watch is running**, from your host's own
+list of tasks: only a watch listed there can wake you. None: start one from the last
+seq you handled. Two: stop one. (`pgrep -af '[h]ap stream orchestrator'` also shows
+the operator's own and leftovers of a dead session, so it proves nothing.)
 
 **A chat channel needs none.** When a message names you in full,
 `@orchestrator@<your machine>`, hap types a line into your pane. Arm one on
@@ -48,7 +93,7 @@ anything stuck and unblock it; `read` your agents' chat channels; report only if
 [chat.md](chat.md).
 
 Both go away while full self-prompting is off: hap messages you to stop the
-Monitor and delete the cron, then messages you again to re-arm both when the mode
+watch and delete the cron, then messages you again to re-arm both when the mode
 returns. See [dormancy](SKILL.md#dormancy).
 
 That is the standing set. Adding anything else is the exception, not the routine.

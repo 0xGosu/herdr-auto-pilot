@@ -106,7 +106,7 @@ func (o onePane) FocusPane(context.Context, string, string) error {
 	return fmt.Errorf("integration test: the operator's focus is not moved")
 }
 
-func (o onePane) NewPaneInWorkspace(context.Context, string, string, string) (string, error) {
+func (o onePane) NewPaneInWorkspace(context.Context, string, string, string, []string) (string, error) {
 	return "", fmt.Errorf("integration test: a daemon opens no panes")
 }
 
