@@ -8,6 +8,16 @@ section in `CLAUDE.md`.
 automation folds those into a new section here under the version it actually
 assigns. Do not add a heading or an entry by hand.
 
+## 0.9.95
+
+- Added `hap stream orchestrator --once`: it waits for the next event, prints what arrives with it and exits, so an agent can wait in a background command that costs nothing while the herd is quiet; its last line says where to resume and which watch to use next
+- Added `hap stream orchestrator --resume last`, which continues after the last event the orchestrator acknowledged, for a session that no longer knows its sequence number
+- Added `--kinds` and `--quiet` to `hap stream orchestrator`, to choose the event kinds and to leave out the opening line without a shell filter that can hold events back
+- Changed `hap stream orchestrator` to leave out `agent.mode` lines that ask for nothing (no `promote=`); `--kinds '*'` prints everything
+- Changed the orchestrator to switch between the Monitor and a background watch as the herd gets busy or quiet, so a quiet herd no longer wakes it every 30 minutes; a session that already has its brief learns the rule when full self-prompting next goes off and on, or when you restart it
+- Changed the orchestrator to start its watch before it surveys the herd, so an event between the two is no longer missed
+- Changed the orchestrator's Claude Code session to start with its low-memory protection for background commands off, so its watch is not stopped; restart a running orchestrator to get this
+
 ## 0.9.94
 
 - Fixed the TUI showing a running orchestrator as `DISABLED`: its row now reads `WATCHING` while full self-prompting is on, `DORMANT` while it is off and the session is still open, and `blocked` when it waits for you at a prompt
