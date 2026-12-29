@@ -87,9 +87,9 @@ type paneCreateResponse struct {
 // operator, and returns the new pane's id. env is passed as `--env KEY=VALUE`,
 // which both verbs take (verified against herdr 0.9.5).
 //
-// A herdr that does not know --env refuses the whole command (exit 2) before it
-// opens anything, so the pane is asked for once more without it. No other
-// failure is retried: the first pane may exist.
+// A herdr that does not know --env refuses the whole command before it opens
+// anything, so the pane is asked for once more without it. No other failure is
+// retried: the first pane may exist.
 func (c *CLI) NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, cwd string, env []string) (string, error) {
 	workspaces, err := c.ListWorkspaces(ctx)
 	if err != nil {
@@ -107,7 +107,7 @@ func (c *CLI) NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, 
 		withEnv = append(withEnv, "--env", kv)
 	}
 	out, err := c.run(ctx, withEnv...)
-	if len(env) > 0 && unsupportedSubcommand(err) {
+	if len(env) > 0 && refusedOption(err) {
 		slog.Warn("herdr refused to set environment variables on a new pane (a herdr too old for --env?); opening it without them",
 			"env", env, "error", err)
 		out, err = c.run(ctx, args...)
@@ -123,6 +123,16 @@ func (c *CLI) NewPaneInWorkspace(ctx context.Context, workspaceLabel, tabLabel, 
 		return "", fmt.Errorf("%s %s returned no pane id", args[0], args[1])
 	}
 	return resp.Result.RootPane.PaneID, nil
+}
+
+// refusedOption reports whether herdr rejected the command line itself: exit 2,
+// or, should another version exit differently, by saying so.
+func refusedOption(err error) bool {
+	if err == nil {
+		return false
+	}
+	return unsupportedSubcommand(err) || strings.Contains(err.Error(), "unknown option") ||
+		strings.Contains(err.Error(), "unexpected argument")
 }
 
 // StartAgent runs `agent start`, retrying while herdr reports the pane is not

@@ -45,6 +45,12 @@ var (
 	streamBurstMax    = 15 * time.Second
 )
 
+// streamOnceFailLimit is how long a --once watch keeps retrying a log it cannot
+// read before it gives up. Its reader is woken only by the exit, so a watch that
+// retried for ever would be a deaf one that still looks alive; an open stream
+// has its host's timeout for that. A variable so tests can shorten it.
+var streamOnceFailLimit = time.Minute
+
 // ErrStreamNoEvent is what a --once watch returns when it was stopped before
 // anything arrived. Its own error, and its own exit code (cmd/hap), so a
 // session woken by the exit can tell "nothing happened, start it again" from
@@ -78,7 +84,7 @@ const resumeLast = "last"
 //
 // The orchestrator's own runs also record its position. Starting from N says
 // "everything up to N is handled"; starting at the head says the same of the
-// head, since the reader surveys the herd instead of replaying. What was only
+// head, since the reader surveys the herd AFTER starting instead of replaying. What was only
 // PRINTED is never recorded: a line can still be lost on its way to the reader,
 // and `--resume last` must then print it again. Nobody else's run moves the
 // position, or an operator looking at the stream would skip events for the
@@ -250,7 +256,7 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 	// on every idle tick, is skipped until a batch arrives, a read fails, or
 	// streamGapRecheck passes.
 	settled := false
-	var checkedAt time.Time
+	var checkedAt, failingSince time.Time
 	lastEventAt := time.Now()
 	for {
 		evs, err := app.Stream.Since(ctx, cursor, streamBatch)
@@ -280,8 +286,15 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 				fmt.Fprintf(os.Stderr, "hap stream: reading the event log failed, retrying: %v\n", err)
 				lastErr = msg
 			}
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+			}
+			if *once && burstStart.IsZero() && time.Since(failingSince) >= streamOnceFailLimit {
+				return fmt.Errorf("read the orchestrator event log (gave up after %s; start again with --resume %d): %w",
+					streamOnceFailLimit, cursor, err)
+			}
 		} else {
-			lastErr = ""
+			lastErr, failingSince = "", time.Time{}
 		}
 		// The cursor advances over a SUPPRESSED event exactly as it does over a
 		// printed one, so a self-authored event is never re-delivered on the

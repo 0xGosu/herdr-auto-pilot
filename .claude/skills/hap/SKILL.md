@@ -1558,7 +1558,7 @@ tool or, with `--once`, as a background command that wakes it by exiting:
   `# reset resume=last …` and follows from the head.
 - **`--once`** blocks until the first event, collects what follows within 2
   seconds (15 at most), prints it and exits 0. Exit code 3 means it was stopped
-  before an event. The last line says how to go on:
+  before an event, 1 that it could not read the log. The last line says how to go on:
 
   ```
   # next resume=1026 events_last_hour=3 watch=background
@@ -1630,7 +1630,7 @@ hap config set full_self_prompting.orchestrator_agent_command --preset claude
   stands down at a ceiling), hap types a message into the session telling it to
   stop its stream watch and delete its hourly cron, so an idle herd costs no
   tokens; when the mode comes back on, hap tells the same session to wake —
-  re-survey, arm a fresh Monitor and re-create the cron. Both messages wait while
+  arm a fresh Monitor, re-survey and re-create the cron. Both messages wait while
   the herd is paused, go out only once the composer is ready, and go only to a
   session hap briefed itself (never an adopted one). hap still knows its own
   session after losing track of it — a moved pane (same terminal), or a lost

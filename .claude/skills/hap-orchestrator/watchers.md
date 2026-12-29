@@ -35,7 +35,9 @@ better in all cases, so you switch as the herd gets busy or quiet:
 | costs | a re-arm every 30 minutes (Claude Code's cap) | a read and a restart per event |
 | best when | busy | quiet |
 
-1. **Start with the Monitor**: at setup and after a wake, without `--resume`.
+1. **Start with the Monitor.** At first setup and after a wake: without `--resume`,
+   and survey the herd only once it is up, so nothing falls between the two. After
+   a compaction or a session restart: `--resume last`.
 2. **Monitor → background:** it ran its full time without printing a line. If it
    did print events, arm the Monitor again.
 3. **Background → Monitor:** it returned 3 times within 60 minutes. hap counts for
@@ -47,6 +49,7 @@ better in all cases, so you switch as the herd gets busy or quiet:
 
    Handle the events first, then start what `watch=` names from the `resume=` seq.
    Exit code 3, or your host stopping it, means no event arrived: start it again.
+   Exit code 1 means it could not read the event log: check `hap status` first.
 4. **One at a time.** Stop the old one before you start the other.
 
 A host that cannot wake you when a background command exits: Monitor only.
@@ -60,8 +63,9 @@ events again. Restart the watch after any daemon upgrade, so it runs the new bin
 **No shell filter behind it.** `grep` and `awk` hold lines back in a pipe, and a
 held-back event looks exactly like a quiet herd: a Monitor once expired "with no
 events" six minutes after one had arrived. hap filters itself: `--quiet` drops the
-opening line, `agent.mode` lines without `promote=` are left out already, and
-`--kinds 'escalation,task.*'` narrows further.
+opening line, and `agent.mode` lines without `promote=` are left out already. Do
+not put `--kinds` on this watch: it replaces that default, and an event it leaves
+out (`pause.on`, `daemon.started`, a `promote=`) counts as handled once you resume.
 
 `# gap` and `# reset` mean events really were lost — re-survey the herd from
 scratch. Events you authored print nothing at all, so every line is something
@@ -77,9 +81,10 @@ anything stuck and unblock it; `read` your agents' chat channels; report only if
 It matters whichever watch you use: the stream reports what hap sees, not a CI job
 that failed while its agent still waits for it.
 
-It also checks that **exactly one stream watch is running**, from your host's list
-of tasks or with `pgrep -af '[h]ap stream orchestrator'` (one watch can show as two
-lines, a shell and hap). None: start one from the last seq you handled. Two: stop one.
+It also checks that **exactly one stream watch is running**, from your host's own
+list of tasks: only a watch listed there can wake you. None: start one from the last
+seq you handled. Two: stop one. (`pgrep -af '[h]ap stream orchestrator'` also shows
+the operator's own and leftovers of a dead session, so it proves nothing.)
 
 **A chat channel needs none.** When a message names you in full,
 `@orchestrator@<your machine>`, hap types a line into your pane. Arm one on

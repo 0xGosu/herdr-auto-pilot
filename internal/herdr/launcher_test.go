@@ -106,23 +106,20 @@ func TestNewPaneInWorkspacePassesTheEnvironment(t *testing.T) {
 // first pane may exist, and a second would leak.
 func TestNewPaneInWorkspaceFallsBackWithoutTheEnvironment(t *testing.T) {
 	const none = `{"result":{"workspaces":[]}}`
-	cli, fake := launcherCLI(t)
-	if err := fake.SetWorkspaceList(none); err != nil {
-		t.Fatal(err)
-	}
-	if err := fake.SetCreated(`{"result":{"root_pane":{"pane_id":"w5:p1"}}}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := fake.SetNoPaneEnv(); err != nil {
-		t.Fatal(err)
-	}
-	pane, err := cli.NewPaneInWorkspace(t.Context(), "hap-orchestrator", "orchestrator", "/s", []string{"A=1"})
-	if err != nil || pane != "w5:p1" {
-		t.Fatalf("NewPaneInWorkspace = %q, %v; want the pane opened without the variable", pane, err)
-	}
-	calls := fake.Calls()
-	if len(calls) != 3 || !strings.HasSuffix(calls[1], "--env A=1") || strings.Contains(calls[2], "--env") {
-		t.Fatalf("calls = %q, want one try with --env and one without", calls)
+	for _, exit := range []int{2, 1} {
+		cli, fake := launcherCLI(t)
+		if err := errors.Join(fake.SetWorkspaceList(none), fake.SetNoPaneEnv(exit),
+			fake.SetCreated(`{"result":{"root_pane":{"pane_id":"w5:p1"}}}`)); err != nil {
+			t.Fatal(err)
+		}
+		pane, err := cli.NewPaneInWorkspace(t.Context(), "hap-orchestrator", "orchestrator", "/s", []string{"A=1"})
+		if err != nil || pane != "w5:p1" {
+			t.Fatalf("exit %d: NewPaneInWorkspace = %q, %v; want the pane opened without the variable", exit, pane, err)
+		}
+		calls := fake.Calls()
+		if len(calls) != 3 || !strings.HasSuffix(calls[1], "--env A=1") || strings.Contains(calls[2], "--env") {
+			t.Fatalf("exit %d: calls = %q, want one try with --env and one without", exit, calls)
+		}
 	}
 
 	failing, fake := launcherCLI(t)

@@ -26,8 +26,8 @@
 //
 // The file also holds where its reader got to: the seq the orchestrator last
 // ACKNOWLEDGED, and when its one-shot watches returned. They live here, not in
-// the store, because they are positions in THIS log: deleting the file resets
-// both together, so a position can never point into a log it was not taken from.
+// the store, because they are positions in THIS log: a new file starts without
+// them, so a position can never point into a log it was not taken from.
 //
 // Appending is best-effort BY CONTRACT (see ports.StreamLog): the change an
 // event describes has already been committed, so a failed append is logged by

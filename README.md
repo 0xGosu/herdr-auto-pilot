@@ -2027,7 +2027,7 @@ While the mode is off, the session sleeps rather than spending tokens watching a
 herd nothing drives: when full self-prompting turns off (or stands down at a
 `[limits]` ceiling), hap types a message into it to stop its stream watch and
 delete its hourly cron, and when the mode comes back on, tells the same session
-to wake — re-survey, arm a fresh Monitor and re-create the cron. Both messages
+to wake — arm a fresh Monitor, re-survey and re-create the cron. Both messages
 wait while the herd is paused, and go only to a session hap started and briefed
 itself.
 

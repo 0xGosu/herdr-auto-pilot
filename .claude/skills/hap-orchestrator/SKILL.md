@@ -92,7 +92,6 @@ match its stack.
 ```sh
 herdr --skill                         # hap does not document herdr; read it first
 export HAP_NO_HINTS=1                 # `hap --no-hints <cmd>` is not a thing
-hap status && hap agents && hap escalations
 ```
 
 hap installs this skill and the `hap` one into your working directory
@@ -113,13 +112,19 @@ quietly contradicting them.
 cat /path/to/repo/AUTO.md      # section: "## Lessons for hap's auto-answer assistant"
 ```
 
-Then arm two things and keep them alive:
+Then arm two things, keep them alive, and survey the herd **once the watch is up**
+(`hap status && hap agents && hap escalations`). Not before: the first watch shows
+only what happens after it started, so an event between a survey and a later start
+would reach you by neither.
 
 - **one watch on the stream.** Start with the Monitor tool on
   `hap stream orchestrator --quiet`, with the longest timeout your host allows, and
   expect it to expire (Claude Code caps it at 30 minutes). While the herd is quiet,
   a background command on `hap stream orchestrator --quiet --once --resume <seq>`
   is cheaper: it exits at the next event, which wakes you.
+  **Were you watching before** (your context was compacted, or the session
+  restarted)? Then resume with `--resume last`, or you skip what you had not
+  handled.
   [watchers.md](watchers.md#the-stream-watch) has the rule for switching. Always
   resume from the last seq you handled. `# gap` or `# reset` means events really
   were lost: re-survey from scratch. Your own actions never come back at you:
@@ -166,10 +171,10 @@ stream watch plus an hourly cron is pure token spend. So hap
   `CronDelete` (check `CronList`), re-arm none of them — not even when you are
   told the stopped watch has ended — and run nothing until hap writes again. Answer the operator if they talk to you.
 - **"full self-prompting is back ON"** — wake: re-read this skill if it is gone
-  from your context, re-survey (`hap status`, `hap agents`, `hap escalations`),
-  stop any watch still running on `hap stream orchestrator` (`TaskStop`) and
-  arm a **fresh Monitor** *without* `--resume` (the survey covers the dormant
-  stretch; replaying it only costs tokens), and re-create the cron unless
+  from your context, stop any watch still running on `hap stream orchestrator`
+  (`TaskStop`), arm a **fresh Monitor** *without* `--resume`, **then** re-survey
+  (`hap status`, `hap agents`, `hap escalations`), which covers the dormant
+  stretch (replaying it only costs tokens), and re-create the cron unless
   `CronList` shows it. Also `read` your agents' chat channels. Either message
   may arrive twice — hap re-sends one herdr reported failed, which may have
   landed — so both are safe to repeat.

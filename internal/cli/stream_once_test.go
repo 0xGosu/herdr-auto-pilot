@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,7 +130,7 @@ func TestStreamOnceReturnsAfterASingleEvent(t *testing.T) {
 }
 
 func TestStreamOnceCollectsABurst(t *testing.T) {
-	t.Cleanup(cli.SetStreamBurst(testutil.Scale(300*time.Millisecond), time.Minute))
+	t.Cleanup(cli.SetStreamBurst(testutil.Scale(time.Second), time.Minute))
 	app, log := orchestratorStreamApp(t)
 	r := startOnce(t, app, "--quiet")
 	waitForStart(t, log)
@@ -151,12 +152,96 @@ func TestStreamOnceCollectsABurst(t *testing.T) {
 }
 
 // TestStreamOnceBoundsATrickle: events that keep coming inside the window must
-// not hold the wake-up back for as long as they last.
+// not hold the wake-up back for as long as they last. They must KEEP coming
+// here: with a single event, a bound that restarted on every line would pass.
 func TestStreamOnceBoundsATrickle(t *testing.T) {
-	t.Cleanup(cli.SetStreamBurst(time.Hour, 80*time.Millisecond))
+	t.Cleanup(cli.SetStreamBurst(time.Hour, testutil.Scale(150*time.Millisecond)))
 	app, log := orchestratorStreamApp(t)
-	appendEvent(t, log, domain.StreamTaskUpdated, time.Now())
-	if got := returnsWith(t, app, "--resume", "0"); len(eventLines(got)) != 1 {
+	r := startOnce(t, app, "--quiet")
+	waitForStart(t, log)
+	deadline := time.After(testutil.Scale(5 * time.Second))
+	for {
+		select {
+		case err := <-r.done:
+			if lines := eventLines(r.out.String()); err != nil || len(lines) < 2 {
+				t.Fatalf("err = %v, events = %q; want a burst cut off while it went on", err, lines)
+			}
+			return
+		case <-deadline:
+			t.Fatal("a steady trickle held the wake-up back")
+		case <-time.After(10 * time.Millisecond):
+			appendEvent(t, log, domain.StreamTaskUpdated, time.Now())
+		}
+	}
+}
+
+// unreadableLog fails every read of new events while failing is set.
+type unreadableLog struct {
+	*streamlog.Log
+	failing atomic.Bool
+	reads   atomic.Int32
+}
+
+func (l *unreadableLog) Since(ctx context.Context, after int64, limit int) ([]domain.StreamEvent, error) {
+	l.reads.Add(1)
+	if l.failing.Load() {
+		return nil, errors.New("induced read failure")
+	}
+	return l.Log.Since(ctx, after, limit)
+}
+
+// TestStreamOnceGivesUpOnALogItCannotRead: only the exit wakes the reader of a
+// --once watch, so one that retried for ever would be deaf and look alive. Not
+// ErrStreamNoEvent: "just start it again" is the wrong answer to this one.
+func TestStreamOnceGivesUpOnALogItCannotRead(t *testing.T) {
+	shortBurst(t)
+	t.Cleanup(cli.SetStreamOnceFailLimit(50 * time.Millisecond))
+	app, log := orchestratorStreamApp(t)
+	broken := &unreadableLog{Log: log}
+	broken.failing.Store(true)
+	app.Stream = broken
+	_, err := startOnce(t, app, "--quiet").wait(t)
+	if err == nil || errors.Is(err, cli.ErrStreamNoEvent) || !strings.Contains(err.Error(), "induced read failure") {
+		t.Fatalf("err = %v, want the read failure", err)
+	}
+}
+
+// Control: a failure that passes is ridden out, and an open stream — whose host
+// ends it anyway — never gives up.
+func TestStreamRidesOutAPassingReadFailure(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	broken := &unreadableLog{Log: log}
+	broken.failing.Store(true)
+	app.Stream = broken
+	r := startOnce(t, app, "--quiet")
+	waitForCount(t, &broken.reads, 5)
+	appendEvent(t, log, domain.StreamFSPOn, time.Now())
+	broken.failing.Store(false)
+	if got, err := r.wait(t); err != nil || len(eventLines(got)) != 1 {
+		t.Fatalf("err = %v, output:\n%s", err, got)
+	}
+
+	t.Cleanup(cli.SetStreamOnceFailLimit(time.Millisecond))
+	broken.failing.Store(true)
+	out, _ := startStream(t, app, "--quiet", "--resume", "1")
+	waitForCount(t, &broken.reads, broken.reads.Load()+10)
+	appendEvent(t, log, domain.StreamFSPOff, time.Now())
+	broken.failing.Store(false)
+	waitForOutput(t, out, "fsp.off")
+}
+
+// TestStreamOnceReturnsOnAGapFoundWhileReading: events pruned under a running
+// watch are lost just like those pruned before it, and wake the reader too.
+func TestStreamOnceReturnsOnAGapFoundWhileReading(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	appendEvent(t, log, domain.StreamPauseOn, old)
+	appendEvent(t, log, domain.StreamPauseOff, old)
+	app.Stream = &pruningLog{Log: log}
+	got := returnsWith(t, app, "--quiet", "--resume", "0")
+	if !strings.HasPrefix(got, "# gap missed=1..2 ") || !strings.Contains(got, "# next resume=2 ") {
 		t.Fatalf("output:\n%s", got)
 	}
 }
@@ -264,8 +349,11 @@ func TestStreamOnlyTheOrchestratorAcknowledges(t *testing.T) {
 	if strings.Contains(got, "watch=") {
 		t.Errorf("an operator's run was advised on a count it is not part of:\n%s", got)
 	}
-	out, stop := startStream(t, app)
-	waitForOutput(t, out, "# hap stream orchestrator head=2 ")
+	// Reading at the head: past the point where a position would be recorded.
+	rec := &cursorRecordingLog{Log: log}
+	app.Stream = rec
+	_, stop := startStream(t, app)
+	waitForCursor(t, rec, 2)
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}

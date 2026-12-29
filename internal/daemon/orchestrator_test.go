@@ -704,6 +704,14 @@ func TestOrchestratorBriefShape(t *testing.T) {
 			t.Errorf("the brief does not mention %s", want)
 		}
 	}
+	// A first watch records everything before it as handled, which only a survey
+	// made AFTER it makes true.
+	for name, text := range map[string]string{"brief": orchestratorBrief, "wake message": orchestratorWakeNudge} {
+		watch, survey := strings.Index(text, "`hap stream orchestrator --quiet`"), strings.Index(text, "`hap status`, ")
+		if watch < 0 || survey < watch {
+			t.Errorf("the %s surveys the herd (at %d) before it starts the watch (at %d)", name, survey, watch)
+		}
+	}
 	// The stream prints nothing for the orchestrator's own events — no notice
 	// either — so a brief that still describes one sends the session looking
 	// for a line that never comes.

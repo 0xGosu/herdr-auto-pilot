@@ -884,7 +884,7 @@ func buildCommands() {
 			Usage:   []string{streamUsage},
 			Flags: []FlagDoc{
 				{Name: "--resume", Arg: "N|last", Desc: "replay every event after N (the last seq you handled), or after the last one the orchestrator acknowledged, then keep following"},
-				{Name: "--once", Desc: "wait for the first event, collect what follows within 2 seconds, print it and exit (exit code 3: stopped before an event)"},
+				{Name: "--once", Desc: "wait for the first event, collect what follows within 2 seconds, print it and exit (exit code 3: stopped before an event; 1: the log could not be read)"},
 				{Name: "--quiet", Desc: "leave out the opening `# hap stream … head=H` line; `# gap` and `# reset` are still printed"},
 				{Name: "--kinds", Arg: "LIST", Desc: "print only these kinds, comma-separated: a kind, a family (`task.*`) or `*`; replaces the default filter"},
 				{Name: "--include-self", Desc: "also print the events the orchestrator itself authored (suppressed by default)"},
