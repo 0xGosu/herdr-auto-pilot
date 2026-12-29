@@ -141,7 +141,7 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 	// noticed is set when a line below already told the reader something it has
 	// to act on, which ends a --once watch the way an event does.
 	noticed := false
-	cursor, handled := head, true
+	cursor, handled, reset := head, true, false
 	if resuming {
 		if fromLast {
 			acked, ok, err := app.Stream.Acknowledged(ctx)
@@ -151,7 +151,7 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 			if !ok {
 				fmt.Fprintf(out, "# reset resume=last head=%d (no acknowledged position is recorded; following from the head — re-survey with hap)\n",
 					head)
-				noticed = true
+				noticed, reset = true, true
 				acked = head
 			}
 			resume = acked
@@ -170,10 +170,19 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 			// THIS log, so it is not recorded as one.
 			fmt.Fprintf(out, "# reset resume=%d head=%d (the log restarted below your cursor; following from the head — re-survey with hap)\n",
 				cursor, head)
-			cursor, handled, noticed = head, false, true
+			cursor, handled, noticed, reset = head, false, true, true
 		case cursor+1 < oldest:
 			fmt.Fprintf(out, "# gap missed=%d..%d (pruned before you resumed — re-survey with hap)\n", cursor+1, oldest-1)
 			cursor, noticed = oldest-1, true
+		}
+	}
+	if ownRun && reset {
+		// A "# reset" asks for a survey, the promise a start at the head makes.
+		// With no position recorded the head becomes it, or every `--resume last`
+		// would reset again and skip what came in between. One that IS recorded
+		// stands: the seq that ran past the head may just have been mistyped.
+		if _, ok, err := app.Stream.Acknowledged(ctx); err == nil && !ok {
+			handled, resume = true, head
 		}
 	}
 	if ownRun && handled {
@@ -258,6 +267,7 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 	settled := false
 	var checkedAt, failingSince time.Time
 	lastEventAt := time.Now()
+	fileCheckedAt := lastEventAt
 	for {
 		evs, err := app.Stream.Since(ctx, cursor, streamBatch)
 		if err == nil && (!settled || len(evs) > 0 || time.Since(checkedAt) >= streamGapRecheck) {
@@ -323,6 +333,16 @@ func streamOrchestrator(ctx context.Context, app *frontend.App, out io.Writer, a
 		}
 		if len(evs) == streamBatch {
 			continue
+		}
+		// A log deleted or replaced under the watch still reads fine, as a log
+		// that never gets another event: a deaf watch, for as long as a --once
+		// one waits. `last` and not the cursor, which is a seq of the OLD log.
+		if left == 0 && time.Since(fileCheckedAt) >= streamGapRecheck {
+			fileCheckedAt = time.Now()
+			if replaced, err := app.Stream.Replaced(); err == nil && replaced {
+				return errors.New("the event log was deleted or replaced while it was being watched: " +
+					"run `hap daemon --restart`, so the daemon writes to the new one, then start again with --resume last")
+			}
 		}
 		wait := streamPollInterval
 		if len(evs) > 0 {

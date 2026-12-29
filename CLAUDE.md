@@ -150,7 +150,7 @@ real confirm is proven only in `internal/frontend`, and TUI/CLI suites must drai
   (`domain.OrchestratorLaunch`, `orchestratorPermitted`).
 - Orchestrator stream (`cli.streamOrchestrator`): `domain.StreamFilter` and the self-author check act at the PRINT step only
   (cursor, gap and `settled` count the raw batch). A position is recorded on START (`Acknowledge`), never on print, and only
-  by a run authored `orchestrator`. `--once` counts returns, not events. The switching rule is said in the brief, both dormancy
+  by a run authored `orchestrator`; a `# reset` records the head only when nothing is recorded. `--once` counts returns, not events. The switching rule is said in the brief, both dormancy
   messages and `watchers.md`; the threshold is `domain.NextStreamWatch`.
 - A generated task may not name another agent (`domain.StripForeignAgentGeneratedLines`, node-local
   `AgentNames`, all-dropped branch above `declined`).

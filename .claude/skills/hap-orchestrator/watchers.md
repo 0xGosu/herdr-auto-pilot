@@ -49,7 +49,8 @@ better in all cases, so you switch as the herd gets busy or quiet:
 
    Handle the events first, then start what `watch=` names from the `resume=` seq.
    Exit code 3, or your host stopping it, means no event arrived: start it again.
-   Exit code 1 means it could not read the event log: check `hap status` first.
+   Exit code 1 means it could not read the event log, or the log was replaced under
+   it: do what the error says and check `hap status` first.
 4. **One at a time.** Stop the old one before you start the other.
 
 A host that cannot wake you when a background command exits: Monitor only.

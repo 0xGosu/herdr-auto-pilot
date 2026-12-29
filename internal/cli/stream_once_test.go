@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -362,16 +363,88 @@ func TestStreamOnlyTheOrchestratorAcknowledges(t *testing.T) {
 	}
 }
 
-func TestStreamResumeLastWithNoPositionSaysSo(t *testing.T) {
+// TestStreamResumeLastWithNoPositionSaysSoOnce: the reader is told once and
+// surveys; the head is its position from then on. Unrecorded, every `last`
+// would reset again and skip what came in between — and an open stream, whose
+// output names no seq to resume from, would never get out of it.
+func TestStreamResumeLastWithNoPositionSaysSoOnce(t *testing.T) {
 	shortBurst(t)
 	app, log := orchestratorStreamApp(t)
 	appendEvent(t, log, domain.StreamPauseOn, time.Now())
-	got := returnsWith(t, app, "--quiet", "--resume", "last")
-	if !strings.HasPrefix(got, "# reset resume=last head=1 ") || !strings.Contains(got, "# next resume=1 ") {
-		t.Fatalf("a missing position must be told, and end the watch:\n%s", got)
+	out, stop := startStream(t, app, "--quiet", "--resume", "last")
+	waitForOutput(t, out, "# reset resume=last head=1 ")
+	waitForStart(t, log)
+	if err := stop(); err != nil {
+		t.Fatal(err)
 	}
+	appendEvent(t, log, domain.StreamPauseOff, time.Now())
+	got := returnsWith(t, app, "--quiet", "--resume", "last")
+	if lines := eventLines(got); strings.Contains(got, "# reset") || len(lines) != 1 || !strings.HasPrefix(lines[0], "2 ") {
+		t.Fatalf("the second --resume last must continue from the first one's head:\n%s", got)
+	}
+}
+
+// TestStreamResetRecordsAPositionOnlyWhenThereIsNone: past the head on a fresh
+// log is a restarted log; past the head with a position recorded may be a typo,
+// and must not skip what the orchestrator has not handled.
+func TestStreamResetRecordsAPositionOnlyWhenThereIsNone(t *testing.T) {
+	shortBurst(t)
+	app, log := orchestratorStreamApp(t)
+	appendEvent(t, log, domain.StreamPauseOn, time.Now())
+	app.Author = domain.OperatorAuthor
+	returnsWith(t, app, "--resume", "99")
 	if _, ok, _ := log.Acknowledged(t.Context()); ok {
-		t.Error("a position nobody vouched for was recorded")
+		t.Fatal("an operator's run recorded a position")
+	}
+	app.Author = domain.OrchestratorAuthor
+	for range 2 {
+		returnsWith(t, app, "--resume", "99")
+		if seq, ok, err := log.Acknowledged(t.Context()); err != nil || !ok || seq != 1 {
+			t.Fatalf("acknowledged = %d, %v, %v; want the first reset's head, 1", seq, ok, err)
+		}
+		appendEvent(t, log, domain.StreamPauseOff, time.Now())
+	}
+}
+
+// TestStreamEndsWhenItsLogIsReplaced: the old file still reads fine, so nothing
+// else would ever end the watch. The control half is every other test here: a
+// log left alone is never reported.
+func TestStreamEndsWhenItsLogIsReplaced(t *testing.T) {
+	for name, once := range map[string]bool{"once": true, "open": false} {
+		for _, recreated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recreated=%v", name, recreated), func(t *testing.T) {
+				t.Cleanup(cli.SetStreamGapRecheck(20 * time.Millisecond))
+				t.Cleanup(cli.SetStreamPollInterval(5 * time.Millisecond))
+				app, log := orchestratorStreamApp(t)
+				args := []string{"orchestrator", "--quiet"}
+				if once {
+					args = append(args, "--once")
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(5*time.Second))
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- cli.Run(ctx, app, &syncBuffer{}, "stream", args) }()
+				waitForStart(t, log)
+				time.Sleep(100 * time.Millisecond) // several checks of an untouched file
+				select {
+				case err := <-done:
+					t.Fatalf("a log nobody touched ended the watch: %v", err)
+				default:
+				}
+				if err := os.Rename(log.Path(), log.Path()+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if recreated {
+					fresh := streamlog.InStateDir(app.StateDir)
+					t.Cleanup(func() { _ = fresh.Close() })
+					appendEvent(t, fresh, domain.StreamFSPOn, time.Now())
+				}
+				err := <-done
+				if err == nil || errors.Is(err, cli.ErrStreamNoEvent) || !strings.Contains(err.Error(), "deleted or replaced") {
+					t.Fatalf("err = %v, want the replaced log reported", err)
+				}
+			})
+		}
 	}
 }
 

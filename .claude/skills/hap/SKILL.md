@@ -1555,10 +1555,11 @@ tool or, with `--once`, as a background command that wakes it by exiting:
   everything up to N, a start without `--resume` everything so far; an event that
   was only printed is not acknowledged, so it is printed again. Only the
   orchestrator's own runs move the position. With none recorded it prints
-  `# reset resume=last …` and follows from the head.
+  `# reset resume=last …`, follows from the head and records it.
 - **`--once`** blocks until the first event, collects what follows within 2
   seconds (15 at most), prints it and exits 0. Exit code 3 means it was stopped
-  before an event, 1 that it could not read the log. The last line says how to go on:
+  before an event, 1 that it could not read the log
+  or the log was replaced under it (the error says what to do). The last line says how to go on:
 
   ```
   # next resume=1026 events_last_hour=3 watch=background

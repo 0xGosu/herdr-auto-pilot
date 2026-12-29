@@ -31,6 +31,7 @@ type File struct {
 
 	mu     sync.Mutex
 	db     *sql.DB
+	opened os.FileInfo // the file db is a handle on
 	closed bool
 }
 
@@ -67,8 +68,29 @@ func (f *File) DB() (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", name, err)
 	}
+	// Best effort: without it Replaced cannot tell, and says no.
+	f.opened, _ = os.Stat(f.path)
 	f.db = db
 	return db, nil
+}
+
+// Replaced reports whether the path no longer names the file this handle has
+// open: it was deleted, or another file took its place. Reads then go on
+// succeeding against the old file, so a long-lived reader has to ask.
+func (f *File) Replaced() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.db == nil || f.opened == nil {
+		return false, nil
+	}
+	now, err := os.Stat(f.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !os.SameFile(f.opened, now), nil
 }
 
 // Close releases the database, if it was ever opened, and refuses every later

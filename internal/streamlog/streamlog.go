@@ -86,6 +86,10 @@ func InStateDir(stateDir string) *Log { return New(filepath.Join(stateDir, FileN
 // Path is the log's file path.
 func (l *Log) Path() string { return l.file.Path() }
 
+// Replaced reports whether the log's file was deleted or replaced under this
+// handle, which then reads a log nobody new writes to.
+func (l *Log) Replaced() (bool, error) { return l.file.Replaced() }
+
 func (l *Log) open() (*sql.DB, error) { return l.file.DB() }
 
 // Append records ev and returns the sequence number it was given, or 0 when

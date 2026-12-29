@@ -303,6 +303,9 @@ type StreamLog interface {
 	Prune(ctx context.Context, cutoff time.Time) (int64, error)
 	// ForgetMarks removes the dedupe marks under prefix that keep rejects.
 	ForgetMarks(ctx context.Context, prefix string, keep func(key string) bool) (int64, error)
+	// Replaced reports whether the log's file was deleted or replaced since it
+	// was opened, so that this handle no longer reads the machine's log.
+	Replaced() (bool, error)
 	// RecordedSince returns the events recorded at or after at, oldest first.
 	RecordedSince(ctx context.Context, at time.Time) ([]domain.StreamEvent, error)
 	// Acknowledge records that the orchestrator handled everything up to seq.
